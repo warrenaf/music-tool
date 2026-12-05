@@ -1,0 +1,5 @@
+key/
+*.p8
+.env*
+!.env.example
+apple_music_dev_token_generator
