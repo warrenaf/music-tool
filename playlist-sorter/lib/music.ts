@@ -1,24 +1,24 @@
-type Kit = {
+export type Kit = {
+  readonly currentPlaybackTime: number;
+  readonly currentPlaybackDuration: number;
   authorize(): Promise<string>;
   unauthorize(): Promise<void>;
   setQueue(options: { song: string }): Promise<unknown>;
+  seekToTime(seconds: number): Promise<unknown>;
   play(): Promise<unknown>;
   pause(): Promise<unknown>;
-  volume: number;
+  addEventListener(name: string, handler: (event: {state: number}) => void): void;
+  removeEventListener(name: string, handler: (event: {state: number}) => void): void;
 };
 declare global {
-  interface Window { MusicKit?: { configure(options: object): Promise<Kit> } }
+  interface Window { MusicKit?: { PlaybackStates: Record<string, number>; configure(options: object): Promise<Kit> } }
 }
 export type Song = {
   id: string;
   type: "library-songs" | "songs";
-  attributes: { name: string; artistName: string; genreNames?: string[]; playParams?: { catalogId?: string } };
+  attributes: { name: string; artistName: string; artwork?: { url: string }; genreNames?: string[]; albumName?: string; releaseDate?: string; composerName?: string; playParams?: { catalogId?: string } };
   relationships?: { artists?: { data: { id: string }[] } };
 };
-const apple = "https://api.music.apple.com";
-const songsPath = "/v1/me/library/songs";
-export const firstPage = songsPath + "?limit=10";
-
 let credentials: { token: string; expiresAt: number } | undefined;
 async function developerToken() {
   if (credentials && credentials.expiresAt * 1000 > Date.now() + 60000) return credentials.token;
@@ -45,39 +45,4 @@ export class AppleError extends Error {
 
 export async function authHeaders(userToken: string) {
   return { Authorization: "Bearer " + await developerToken(), "Music-User-Token": userToken };
-}
-
-function pageURL(page: string) {
-  const url = new URL(page, apple);
-  if (url.origin !== apple || url.pathname !== songsPath) throw Error("Unexpected library page.");
-  url.searchParams.set("limit", "10");
-  return url;
-}
-
-export async function readSongs(page: string, token: string): Promise<{ data: Song[]; next?: string }> {
-  const response = await fetch(pageURL(page), { headers: await authHeaders(token), cache: "no-store", redirect: "error", signal: AbortSignal.timeout(25000) });
-  if (!response.ok) throw new AppleError(response.status);
-  const body = await response.json();
-  if (!Array.isArray(body.data) || body.data.some((s: Song) => s?.type !== "library-songs" || !s.id || !s.attributes)) throw Error("Unexpected songs response.");
-  if (body.next) pageURL(body.next);
-  return body;
-}
-
-export class UnknownSave extends Error {}
-export async function savePlaylist(name: string, songs: Song[], token: string, destination?: string) {
-  const headers = await authHeaders(token);
-  try {
-    const tracks = { data: songs.map(({ id, type }) => ({ id, type })) };
-    const response = await fetch(apple + "/v1/me/library/playlists" + (destination ? "/" + encodeURIComponent(destination) + "/tracks" : ""), {
-      method: "POST", headers: { ...headers, "Content-Type": "application/json" },
-      redirect: "error", signal: AbortSignal.timeout(30000),
-      body: JSON.stringify(destination ? tracks : { attributes: { name, isPublic: false }, relationships: { tracks } })
-    });
-    if (response.status === (destination ? 204 : 201)) return;
-    if (response.status >= 400 && response.status < 500 && response.status !== 408) throw new AppleError(response.status);
-    throw new UnknownSave();
-  } catch (error) {
-    if (error instanceof AppleError) throw error;
-    throw new UnknownSave();
-  }
 }

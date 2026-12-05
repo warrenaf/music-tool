@@ -1,20 +1,14 @@
 ﻿# Sleevenote
 
-A personal Apple Music playlist sorter built with the Next.js App Router and TypeScript. Find a random song, listen, and add it to your existing playlists.
+Sleevenote builds adaptive Apple Music listening sessions.
 
-## Build a song pool
+## Start an adaptive session
 
-1. Connect and expand **Output playlists**. Click **Load my playlists** and include the editable playlists you want as possible destinations. Fold the settings closed when ready.
-2. Expand **Song criteria** and choose whether to **Include songs outside my library**. Library mode includes saved songs regardless of download status. Catalog mode uses your storefront. Changing scope clears the criteria.
-3. Choose **Artist**, **Genre**, **Playlist**, or **Album**, search, and add multiple results. Remove an item by tapping its chip. Search again to add more. Source playlist criteria are independent of output playlists.
-4. Click **Find Song**. Items within a category combine with OR, and categories combine with AND. With no criteria in library mode, the app draws from your saved library. Loading large pools can take time. Repeated draws reuse the pool until its criteria change.
-5. Tap **Play song** to listen through MusicKit. Use **Volume**, or use the device volume buttons if the slider has no effect on iPhone. **Previous song** goes back through your finds. **Next song** goes forward in history or draws another match at the end. Select one or more destinations below the song and tap **Add**. The app checks each playlist for the track before adding and reports the result for each. If a write cannot be confirmed, check that playlist in Apple Music.
+Connect Apple Music, then search **My library** for your main playlist. Add it and any other playlists, artists, albums, or individual songs. Switch to **Apple Music catalog** to add catalog sources to the same pool. Write what you want to hear and choose **Start listening**.
 
-Catalog artist pools traverse the artist’s albums and tracks, checking the track artist relationship. Library artist filters match the credited artist name, so joint artist credits may be listed separately. Genre filtering uses Apple’s genre metadata. Missing genre metadata cannot match a genre filter. Library genres are read from saved songs. Catalog genres come from Apple’s chart genre list.
+The curator uses a local MiniLM text-embedding model to compare your instructions with track metadata. For a large pool it considers a fresh shortlist with both likely matches and a random sample. Finishing or skipping a track changes the weight given to similar songs. A **1–10** rating updates the upcoming choices immediately. **Update direction** applies a new description while keeping session feedback. Turn on **?** to look for a matching track outside the pool whenever the session needs a new pick. **+** adds the current track to your default Apple Music playlist. Choose or change that playlist with the **Output** gear.
 
-A genre-only catalog pool reads the genre’s paginated song charts. It represents chart results, rather than every song in that genre. When an artist, album, or playlist criterion is also present, genre filtering applies to that source pool. Source playlists in catalog mode can come from your library or catalog search. Search returns up to 25 matches per source, so refine a query to find a specific result. [Apple library search](https://developer.apple.com/documentation/applemusicapi/search-for-library-resources) · [Apple charts](https://developer.apple.com/documentation/applemusicapi/charts)
-
-Your output pool and criteria are cleared when you refresh the page.
+The model downloads on first use and is cached in `.next/cache/curator`. Prompts and listening feedback are processed by your local server. Mystery track discovery sends search terms to Apple Music. The queue and feedback last for the current session.
 
 ## Run on Windows
 
@@ -56,16 +50,14 @@ mkcert -cert-file "$tlsDir\lan.pem" -key-file "$tlsDir\lan-key.pem" $lanIP
 
 ## Check the flow
 
-- Cancel sign-in once, then reconnect. Set your filters and verify **Find Song** returns a match. Test Play and Pause on both Windows and iPhone.
-- Include multiple outputs and check that only included playlists appear below the song. To test saving, select multiple destinations and tap **Add**. **Added and verified in Apple Music** means the app found the track in that playlist after saving. If Apple accepted the add but the track is still missing, use **Check again** to read the playlist without resending the add. Apple app clients can take time to sync. [Apple’s add-tracks documentation](https://developer.apple.com/documentation/applemusicapi/add-tracks-to-a-library-playlist)
-- Repeat the read and selection steps in iPhone Safari and from its Home Screen icon. Each tab starts a new draft.
+Connect Apple Music, select sources from more than one type, and start a session. Test Play and Pause, rate a track, skip it, and use **Mystery track next**. Let a song finish to check that playback advances on its own.
 
-For repeatable checks from the app folder, run:
+From the app folder, run:
 
-```powershell
-npm.cmd run check
-npm.cmd run build
-npm.cmd test
+```sh
+npm run check
+npm run build
+npm test
 ```
 
-The smoke test uses installed Windows Edge, port 31874 on loopback, a temporary P-256 key, and intercepted Apple requests. It checks token signing, collapsed settings, chart pagination, random song selection, playback controls, multi-playlist writes, duplicate detection, and an unconfirmed write. Live playback and saves require the manual checks above.
+The smoke test uses Chrome on macOS or Edge on Windows, a temporary signing key, and simulated Apple Music responses. It covers sign-in, pool selection, playback, ratings, and mystery tracks.

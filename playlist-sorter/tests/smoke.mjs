@@ -1,4 +1,4 @@
-﻿// Run after npm run build on Windows with Microsoft Edge installed.
+﻿// Run after npm run build with Chrome on macOS or Edge on Windows.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { generateKeyPairSync, verify } from "node:crypto";
@@ -37,80 +37,57 @@ try {
   assert.equal(claims.exp - claims.iat, 3600);
   assert.ok(verify("sha256", Buffer.from(header + "." + payload), { key: publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(sig, "base64url")));
 
-  browser = await chromium.launch({ channel: "msedge" });
+  browser = await chromium.launch({ channel: process.platform === "darwin" ? "chrome" : "msedge" });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
-  let mode = "normal";
-  let storefrontAvailable = false;
-  let savedTrackVisible = false;
-  let libraryReads = 0;
-  let libraryArtistAlbumReads = 0;
+  const duplicateKeyErrors = [];
+  page.on("console", message => {
+    if (message.text().includes("Encountered two children with the same key")) duplicateKeyErrors.push(message.text());
+  });
+  const song = i => ({ id: "i." + i, type: "library-songs", attributes: { name: "Song " + i, artistName: i === 10 ? "Artist B" : "Artist A", genreNames: [i === 1 ? "Pop" : "Rock"], artwork: {url:"https://test.mzstatic.com/cover/{w}x{h}.gif"} } });
+  const catalogSong = i => ({ ...song(i), id: "c" + i, type: "songs" });
+  const source = { id: "source", type: "library-playlists", attributes: { name: "My source" } };
+  const mixSource = {...source, id:"mix", attributes:{name:"Mixed pool"}};
+  const mixArtists = [
+    ["Bad Idea Right?", "Olivia Rodrigo", "Pop"], ["Bulletproof", "La Roux", "Pop"],
+    ["Zombie", "The Cranberries", "Rock"], ["Bring Me to Life", "Evanescence", "Rock"],
+    ["Transportin", "Kodak Black", "Hip-Hop/Rap"], ["Fu-Gee-La", "Fugees", "Hip-Hop/Rap"]
+  ];
+  const mixSongs = mixArtists.flatMap(([title, artistName, genre], i) =>
+    Array.from({length:6}, (_,j) => ({...song(i), id:"mix-" + i + "-" + j,
+      attributes:{name:j ? title + " " + j : title, artistName, genreNames:[genre]}})));
+  const outputs = ["Favorites", "Archive"].map(name =>
+    ({id:name, type:"library-playlists", attributes:{name, canEdit:true}}));
   const writes = [];
-  const song = i => ({ id: "i." + i, type: "library-songs", attributes: { name: "Song " + i, artistName: i === 10 ? "Artist B" : "Artist A", genreNames: [i === 1 ? "Pop" : "Rock"] } });
-  const resource = (id, type, name, canEdit) => ({ id, type, attributes: { name, canEdit } });
-  const catalogSong = i => ({ ...song(i), id: "c" + i, type: "songs", relationships: { artists: { data: [{ id: "A" }] } } });
-  const artist = id => resource(id, "library-artists", "Artist " + id);
-  const output = resource("out", "library-playlists", "My output", true);
-  const second = resource("second", "library-playlists", "Second output", true);
-  const duplicate = resource("duplicate", "library-playlists", "Already saved output", true);
-  const source = resource("source", "library-playlists", "My source", false);
   await page.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.origin === base) return route.continue();
     if (url.hostname === "js-cdn.music.apple.com") return route.fulfill({ contentType: "application/javascript", body:
-      "let attempts = 0; window.MusicKit = { configure: async () => ({ authorize: async () => { if (++attempts === 1) throw Error(); return 'test-user' }, unauthorize: async () => {}, setQueue: async options => { window.queuedSong = options.song }, play: async () => { window.playingSong = true }, pause: async () => { window.playingSong = false } }) }; document.dispatchEvent(new Event('musickitloaded'));" });
+      "let attempts = 0; window.MusicKit = { PlaybackStates: {completed:10, ended:5, playing:2, paused:3}, configure: async () => ({ authorize: async () => { if (++attempts === 1) throw Error(); return 'test-user' }, unauthorize: async () => {}, addEventListener: (name, cb) => { window.playerEvent = cb }, removeEventListener: () => {}, setQueue: async options => { window.queuedSong = options.song; window.playhead = 0 }, get currentPlaybackTime() { return window.playhead ?? 0 }, get currentPlaybackDuration() { return 180 }, seekToTime: async seconds => { window.playhead = seconds }, play: async () => { window.playingSong = true }, pause: async () => { window.playingSong = false } }) }; document.dispatchEvent(new Event('musickitloaded'));" });
+    if (url.hostname === "test.mzstatic.com") return route.fulfill({
+      contentType: "image/gif", body: Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64")
+    });
     if (url.hostname !== "api.music.apple.com") return route.abort();
-    if (url.pathname.endsWith("/storefront")) return storefrontAvailable
-      ? route.fulfill({ json: { data: [{ id: "us" }] } })
-      : route.fulfill({ status: 404, json: {} });
+    if (url.pathname.endsWith("/storefront")) return route.fulfill({ json: { data: [{ id: "us" }] } });
     if (url.pathname.endsWith("/search")) {
-      const type = url.searchParams.get("types");
-      const data = type.endsWith("artists") ? [artist("A"), artist("B")].map(item => ({ ...item, type })) : [source];
-      return route.fulfill({ json: { results: { [type]: { data } } } });
+      const results = Object.fromEntries(url.searchParams.get("types").split(",").map(type => {
+        const data = type === "songs" ? [catalogSong(0), catalogSong(8)] :
+          type === "library-songs" ? [song(0), song(10)] : type === "library-playlists" ? [url.searchParams.get("term") === "Mixed pool" ? mixSource : source] : [];
+        return [type, { data }];
+      }));
+      return route.fulfill({ json: { results } });
     }
-    if (url.pathname === "/v1/me/library/playlists" && route.request().method() === "GET") return route.fulfill({ json: { data: [output, second, duplicate, source] } });
-    if (url.pathname.endsWith("/artists/A/albums")) {
-      if (url.pathname.includes("/library/")) libraryArtistAlbumReads++;
-      return route.fulfill({ json: { data: [resource("albumA", url.pathname.includes("/catalog/") ? "albums" : "library-albums", "Album A")] } });
-    }
-    if (url.pathname.endsWith("/artists/B/albums")) return route.fulfill({ json: { data: [resource("albumB", "library-albums", "Album B")] } });
-    if (url.pathname.endsWith("/tracks")) {
+    if (url.pathname === "/v1/me/library/playlists") return route.fulfill({json:{data:outputs}});
+    if (/\/(Favorites|Archive)\/tracks$/.test(url.pathname)) {
       if (route.request().method() === "POST") {
-        writes.push({ path: url.pathname, body: route.request().postDataJSON() });
-        if (mode === "unknown" && url.pathname.includes("/second/")) return route.abort();
-        return route.fulfill({ status: 204, body: "" });
+        writes.push({path:url.pathname, track:route.request().postDataJSON().data[0]});
+        return route.fulfill({status:204});
       }
-      if (url.pathname.includes("/out/") && savedTrackVisible) {
-        return route.fulfill({ json: { data: [catalogSong(0)] } });
-      }
-      const data = url.pathname.includes("/catalog/") ? [catalogSong(0), catalogSong(1)] :
-        url.pathname.includes("/albumA/") ? [song(0), song(1)] :
-        url.pathname.includes("/albumB/") ? [song(10)] :
-        url.pathname.includes("/source/") ? [song(0), song(1)] : url.pathname.includes("/duplicate/") ? [{ ...song(0), attributes: { ...song(0).attributes, playParams: { catalogId: "c0" } } }] : [];
-      return route.fulfill({ json: { data } });
+      return route.fulfill({json:{data:url.pathname.includes("/Archive/") ? [song(0), song(1), song(10)] : []}});
     }
-    if (url.pathname.endsWith("/genres")) return route.fulfill({ json: { data: [resource("21", "genres", "Rock")] } });
-    if (url.pathname.endsWith("/charts")) {
-      assert.equal(url.searchParams.get("genre"), "21");
-      const chart = url.searchParams.has("offset") ? { data: [catalogSong(10)] } : { data: [catalogSong(0)], next: "/v1/catalog/us/charts?genre=21&types=songs&offset=1" };
-      return route.fulfill({ json: { results: { songs: [chart] } } });
+    if (url.pathname === "/v1/me/library/playlists/source/tracks") {
+      return route.fulfill({ json: { data: [song(0), song(1)] } });
     }
-    if (url.pathname.endsWith("/songs")) {
-      if (mode === "expired") return route.fulfill({ status: 403, json: {} });
-      if (mode === "empty") return route.fulfill({ json: { data: [] } });
-      if (url.searchParams.get("limit") === "100") {
-        libraryReads++;
-        return route.fulfill({ json: { data: [song(0), song(1), song(10)] } });
-      }
-      assert.equal(url.searchParams.get("limit"), "10");
-      return route.fulfill({ json: url.searchParams.has("offset") ? { data: [song(10)] } :
-        { data: Array.from({ length: 10 }, (_, i) => song(i)), next: "/v1/me/library/songs?offset=10" } });
-    }
-    if (url.pathname.endsWith("/playlists") && route.request().method() === "POST") {
-      writes.push({ path: url.pathname, body: route.request().postDataJSON() });
-        if (mode === "unknown" && url.pathname.includes("/second/")) return route.abort();
-      await delay(100);
-      return mode === "unknown" ? route.abort() : route.fulfill({ status: 201, json: {} });
-    }
+    if (url.pathname === "/v1/me/library/playlists/mix/tracks") return route.fulfill({json:{data:mixSongs}});
     return route.abort();
   });
   await page.goto(base);
@@ -118,76 +95,161 @@ try {
   await button("Connect Apple Music").click();
   await page.getByText(/Sign-in did not finish/).waitFor();
   await button("Connect Apple Music").click();
-  await button("Find Song").waitFor();
-  assert.equal(await button("Add").count(), 0);
-  await page.getByText("Output playlists", { exact: false }).first().click();
-  await button("Load my playlists").click();
-  for (const name of ["My output", "Second output", "Already saved output"]) {
-    await page.getByRole("checkbox", { name, exact: true }).check();
+  await page.getByRole("checkbox", {name:"Songs",exact:true}).check();
+  await page.getByLabel("Source name").fill("My source");
+  await button("Search").click();
+  const sources = page.getByRole("list", {name:"Source search results"});
+  await sources.getByRole("checkbox", {name:/My source/}).check();
+  await sources.getByRole("checkbox", {name:/Song 0/}).check();
+  await sources.getByRole("checkbox", {name:/Song 10/}).check();
+  await page.getByLabel("What do you want to hear?").fill("Rock by Artist B");
+  await button("Start listening").click();
+  await page.getByText("3 songs in pool").waitFor();
+  const playback = page.getByRole("region", {name:"Playback"});
+  await playback.waitFor();
+  assert.equal(await playback.getByText("Up next", {exact:true}).count(), 0);
+  assert.equal(await playback.getByRole("button", {name:"Start a new session"}).count(), 0);
+  assert.equal(await page.getByRole("heading", {name:"Song pool"}).count(), 0);
+  await button("Pause").click();
+  const rotation = () => page.locator(".vinyl").evaluateAll(records => records.map(record => getComputedStyle(record).animationPlayState));
+  assert.deepEqual(await rotation(), ["paused", "paused"]);
+  await button("Play").click();
+  assert.deepEqual(await rotation(), ["running", "running"]);
+  for (const viewport of [{width:1366, height:768}, {width:390, height:844}]) {
+    await page.setViewportSize(viewport);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1));
+    assert.ok(await playback.evaluate(panel => panel.scrollHeight <= panel.clientHeight + 1));
   }
-  assert.equal(await page.getByRole("checkbox", { name: /My source/ }).isDisabled(), true);
-  await page.locator("summary").filter({ hasText: "Output playlists" }).click();
-  assert.equal(await button("Add").count(), 0);
-  await page.evaluate(() => { Math.random = () => 0.4; });
-  await button("Find Song").click();
-  await page.getByRole("heading", { name: "Song 1", exact: true }).waitFor();
+  const slider = page.getByRole("slider", {name:"Playback position"});
+  await slider.press("Home");
+  const bounds = await slider.boundingBox();
+  await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await page.waitForFunction(() => window.playhead > 80 && window.playhead < 100);
+  assert.match(await slider.getAttribute("aria-valuetext"), /of 3:00$/);
+  const explanation = page.getByLabel("Why did you give this rating?");
+  assert.equal(await explanation.count(), 0);
+  await button("Rate 9 out of 10").click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="Rate 9 out of 10"]')?.getAttribute("aria-pressed") === "true");
+  await button("Rating note").click();
+  await explanation.fill("The warm acoustic guitar fits this mood.");
+  const feedbackRequest = page.waitForRequest(req => req.url().endsWith("/api/curate") &&
+    req.postDataJSON().texts.includes("The warm acoustic guitar fits this mood."));
+  await button("Submit feedback").click();
+  await feedbackRequest;
+  await page.getByText("Feedback submitted.", {exact:true}).waitFor();
+  await page.getByText("Listening direction", {exact:true}).click();
+  await page.getByLabel("What do you want to hear?").fill("Mellow pop");
+  await button("Update direction").click();
+  await page.waitForFunction(() => document.querySelector(".track-art")?.naturalWidth > 0);
+  await button("Add to playlist").click();
+  await page.getByRole("dialog", {name:"Set output"}).waitFor();
+  await page.getByLabel("Default playlist").selectOption("Favorites");
+  await button("Save and add track").click();
+  await page.getByText("Added to Favorites.", {exact:true}).waitFor();
+  await button("Already in playlist").waitFor();
+  assert.equal(await button("Already in playlist").isDisabled(), true);
+  assert.equal(writes.length, 1);
+  await button("Change output").click();
+  await page.getByLabel("Default playlist").selectOption("Archive");
+  await button("Save output").click();
+  assert.equal(writes.length, 1);
 
-  await page.locator("summary").filter({ hasText: "Song criteria" }).click();
-  await page.getByLabel("Search artists").fill("Artist A");
-  await button("Search criteria").click();
-  await button("Add Artist A").click();
-  await button("Find Song").click();
-  await page.getByRole("heading", { name: "Song 0", exact: true }).waitFor();
-  assert.equal(libraryReads, 1);
-  assert.equal(libraryArtistAlbumReads, 0);
-  await page.getByRole("switch").check();
-  await page.getByLabel("Filter category").selectOption("genres");
-  await page.getByLabel("Search genres", { exact: true }).fill("Rock");
-  await button("Search criteria").click();
-  await page.getByText(/while looking up your Apple Music region \(404\)/).waitFor();
-  storefrontAvailable = true;
-  await button("Search criteria").click();
-  await button("Add Rock").click();
-  await page.locator("summary").filter({ hasText: "Song criteria" }).click();
-  await page.evaluate(() => { Math.random = () => 0; });
-  await button("Find Song").click();
-  await page.getByRole("heading", { name: "Song 0", exact: true }).waitFor();
-  assert.equal(writes.length, 0);
-  await button("Play song").click();
-  await button("Pause").waitFor();
-  assert.equal(await page.evaluate(() => window.queuedSong), "c0");
-  assert.equal(await page.evaluate(() => window.playingSong), true);
-  await page.getByRole("slider", { name: "Volume" }).press("Home");
-  await page.getByText("0%", { exact: true }).waitFor();
-  const destinationList = page.getByRole("group", { name: "Add to playlists" });
-  for (const name of ["My output", "Second output", "Already saved output"]) {
-    await destinationList.getByRole("checkbox", { name, exact: true }).check();
-  }
-  mode = "unknown";
-  await button("Add").evaluate(b => { b.click(); b.click(); });
-  await page.getByText("Already in playlist", { exact: true }).waitFor();
-  await page.getByText(/Add could not be confirmed/).waitFor();
-  await page.getByText(/Apple accepted the add/).waitFor();
-  await button("Add").waitFor();
-  assert.equal(await page.getByText("Added and verified in Apple Music", { exact: true }).count(), 0);
-  savedTrackVisible = true;
-  await button("Check playlist again: My output").click();
-  await page.getByText("Added and verified in Apple Music", { exact: true }).waitFor();
-  assert.deepEqual(writes, ["out", "second"].map(id => ({
-    path: "/v1/me/library/playlists/" + id + "/tracks",
-    body: { data: [{ id: "c0", type: "songs" }] }
-  })));
-  assert.equal(await button("Add").isDisabled(), true);
-  await button("Next song").click();
-  await page.getByRole("heading", { name: "Song 10", exact: true }).waitFor();
-  assert.equal(await page.evaluate(() => window.playingSong), false);
-  assert.equal(await destinationList.getByRole("checkbox", { checked: true }).count(), 0);
-  await button("Previous song").click();
-  await page.getByRole("heading", { name: "Song 0", exact: true }).waitFor();
-  await button("Next song").click();
-  await page.getByRole("heading", { name: "Song 10", exact: true }).waitFor();
+  await button("Mystery tracks").click();
+  assert.equal(await button("Mystery tracks").getAttribute("aria-pressed"), "true");
+  const prior = await page.evaluate(() => window.queuedSong);
+  await page.evaluate(() => window.playerEvent({state:10}));
+  await page.getByRole("heading", {name:"Song 8",exact:true}).waitFor();
+  await button("Mystery tracks").click();
+  assert.equal(await button("Mystery tracks").getAttribute("aria-pressed"), "false");
+  await button("Previous track").click();
+  await page.waitForFunction(expected => window.queuedSong === expected, prior);
+  await button("Already in playlist").waitFor();
+  assert.equal(await button("Already in playlist").isDisabled(), true);
+  assert.equal(writes.length, 1);
+  await button("Skip").click();
+  await page.getByRole("heading", {name:"Song 8",exact:true}).waitFor();
+  await button("Add to playlist").click();
+  await page.getByText("Added to Archive.", {exact:true}).waitFor();
+  assert.deepEqual(writes[1], {path:"/v1/me/library/playlists/Archive/tracks", track:{id:"c8",type:"songs"}});
+  await button("Rate 9 out of 10").click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="Rate 9 out of 10"]')?.getAttribute("aria-pressed") === "true");
+  await button("Skip").click();
+  await page.waitForFunction(() => window.queuedSong !== "c8" && window.playingSong === true);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  console.log("Passed token checks and mocked random song, playback, and multi-playlist flow.");
+  await button("Start a new session").click();
+  await page.getByRole("heading", {name:"Song pool"}).waitFor();
+  assert.equal(await page.getByRole("region", {name:"Playback"}).count(), 0);
+  assert.equal(await page.evaluate(() => window.playingSong), false);
+  assert.equal(await page.getByLabel("What do you want to hear?").inputValue(), "Mellow pop");
+  assert.equal(await sources.getByRole("checkbox", {name:/My source/}).isChecked(), true);
+  await button("Start listening").click();
+  assert.equal(await button("Rate 9 out of 10").getAttribute("aria-pressed"), "false");
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("sleevenote:output")).id), "Archive");
+  await button("Rate 7 out of 10").click();
+  await button("Rating note").click();
+  await explanation.fill("Keep this guitar sound.");
+  await button("Submit feedback").click();
+  await page.getByText("Feedback submitted.", {exact:true}).waitFor();
+  const savedTrack = await playback.getByRole("heading", {level:1}).textContent();
+  await page.evaluate(() => { window.playhead = 73; });
+  await button("Mystery tracks").click();
+  await button("Queue songs").click();
+  const queueDialog = page.getByRole("dialog", {name:"Queue songs"});
+  await queueDialog.getByRole("searchbox", {name:"Song search"}).fill("Song 8");
+  await queueDialog.getByRole("button", {name:"Search songs"}).click();
+  await queueDialog.getByRole("button", {name:/Queue Song 8/}).click();
+  await queueDialog.getByRole("button", {name:"Done"}).click();
+  await button("Save session").click();
+  await page.getByText("Session saved.", {exact:true}).waitFor();
+
+  await page.reload();
+  await button("Connect Apple Music").click();
+  await page.getByText(/Sign-in did not finish/).waitFor();
+  await button("Connect Apple Music").click();
+  await button("Saved sessions").click();
+  await page.getByRole("list", {name:"Saved sessions"}).getByRole("button", {name:/Mellow pop/}).click();
+  assert.equal(await playback.getByRole("heading", {level:1}).textContent(), savedTrack);
+  assert.equal(await button("Rate 7 out of 10").getAttribute("aria-pressed"), "true");
+  await button("Rating note").click();
+  assert.equal(await explanation.inputValue(), "Keep this guitar sound.");
+  await button("Close").click();
+  assert.equal(await button("Mystery tracks").getAttribute("aria-pressed"), "true");
+  await button("Play").click();
+  await page.waitForFunction(() => window.playhead === 73);
+  await button("Skip").click();
+  await page.getByRole("heading", {name:"Song 8",exact:true}).waitFor();
+  await button("Mystery tracks").click();
+  const queuedSignal = page.waitForRequest(req => req.url().endsWith("/api/curate") &&
+    req.postDataJSON().texts.some(text => text.startsWith("Song 8.")));
+  await button("Skip").click();
+  await queuedSignal;
+  await button("Start a new session").click();
+  for (const name of ["My source", "Song 0", "Song 10"]) await button("Remove " + name).click();
+  await page.getByLabel("Source name").fill("Mixed pool");
+  await button("Search").click();
+  await sources.getByRole("checkbox", {name:/Mixed pool/}).check();
+  await page.getByLabel("What do you want to hear?").fill(
+    "Cool songs to listen to while playing video games. These should be poppy (Bad Idea Right? by Olivia Rodrygo, Bulletproof by La Roux), hype (Zombie by The Cranberries, Bring Me to Life by Evanecence), or smooth listens (Transportin by Kodak Black, Fu-Gee-La by Fugees). Avoid playing the same artist or genre twice in a row.");
+  await button("Start listening").click();
+  await page.getByText("36 songs in pool").waitFor();
+  await page.waitForFunction(() => window.queuedSong?.startsWith("mix-"));
+  const played = [];
+  for (let i = 0; i < 6; i++) {
+    const id = await page.evaluate(() => window.queuedSong);
+    played.push(mixSongs.find(song => song.id === id).attributes);
+    if (i === 5) break;
+    await button("Rate 10 out of 10").click();
+    await button("Skip").click();
+    await page.waitForFunction(previous => window.queuedSong !== previous, id);
+  }
+  assert.equal(new Set(played.slice(0, 3).map(track => track.genreNames[0])).size, 3);
+  assert.equal(new Set(played.slice(3, 6).map(track => track.genreNames[0])).size, 3);
+  for (let i = 1; i < played.length; i++) {
+    assert.notEqual(played[i].genreNames[0], played[i - 1].genreNames[0]);
+    assert.notEqual(played[i].artistName, played[i - 1].artistName);
+  }
+  assert.deepEqual(duplicateKeyErrors, []);
+  console.log("Passed curation, cover art, playback history, mystery toggle, ratings, output playlists, saved sessions, and manual queue checks.");
 } finally {
   await browser?.close();
   server.kill();

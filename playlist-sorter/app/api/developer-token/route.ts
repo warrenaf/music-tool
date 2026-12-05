@@ -23,7 +23,7 @@ export async function POST(request: Request) {
     const origin = localOrigin(request);
     if (!origin) return Response.json({ error: "Use localhost on the PC or private Wi-Fi HTTPS." }, { status: 403, headers });
     const { MUSICKIT_TEAM_ID: iss, MUSICKIT_KEY_ID: kid, MUSICKIT_KEY_PATH: filename } = process.env;
-    if (!iss || !kid || !filename || !/^[a-z]:[\\/]/i.test(filename) || !filename.toLowerCase().endsWith(".p8")) throw Error();
+    if (!iss || !kid || !filename || !path.isAbsolute(filename) || !filename.toLowerCase().endsWith(".p8")) throw Error();
     const keyPath = await realpath(filename);
     const rel = path.relative(await realpath(process.cwd()), keyPath);
     if (!(rel.startsWith(".." + path.sep) || path.isAbsolute(rel))) throw Error();

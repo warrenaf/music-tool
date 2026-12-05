@@ -1,0 +1,73 @@
+import type { Feedback } from "./curator";
+import type { Song } from "./music";
+import type { Resource, SourceCategory } from "./pool";
+
+export type Session = {
+  pool: Song[];
+  prompt: string;
+  seen: Set<string>;
+  feedback: Feedback[];
+  current?: Song;
+  queue: Song[];
+  manual: Song[];
+  mystery?: boolean;
+};
+
+export type Snapshot = {
+  session: Session;
+  sources: Resource[];
+  categories: SourceCategory[];
+  scope: string;
+  term: string;
+  prompt: string;
+  position: number;
+};
+
+export type SavedSession = { id: string; title: string; savedAt: number };
+
+function openDatabase() {
+  return new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open("sleevenote-sessions", 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore("sessions");
+      request.result.createObjectStore("summaries", {keyPath:"id"});
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function read<T>(store: string, select: (store: IDBObjectStore) => IDBRequest<T>) {
+  const db = await openDatabase();
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const request = select(db.transaction(store).objectStore(store));
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  } finally { db.close(); }
+}
+
+export async function listSessions(): Promise<SavedSession[]> {
+  const all = await read("summaries", store => store.getAll()) as SavedSession[];
+  return all.sort((a, b) => b.savedAt - a.savedAt);
+}
+
+export async function loadSession(id: string): Promise<Snapshot | undefined> {
+  return read("sessions", store => store.get(id));
+}
+
+export async function saveSession(id: string, snapshot: Snapshot) {
+  const db = await openDatabase();
+  const summary: SavedSession = {id, title:snapshot.session.prompt, savedAt:Date.now()};
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction(["sessions", "summaries"], "readwrite");
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error);
+      transaction.objectStore("sessions").put(snapshot, id);
+      transaction.objectStore("summaries").put(summary);
+    });
+    return summary;
+  } finally { db.close(); }
+}
