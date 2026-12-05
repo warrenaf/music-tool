@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
+import { appName } from "../lib/branding";
 import "./style.css";
 
 export const metadata: Metadata = {
-  title: "Sleevenote • Playlist curator",
+  title: `${appName} • Playlist curator`,
+  applicationName: appName,
   description: "Curate an adaptive listening session from your Apple Music library and catalog.",
-  appleWebApp: { capable: true, title: "Sleevenote" }
+  appleWebApp: { capable: true, title: appName }
 };
 export default function Layout({ children }: Readonly<{ children: React.ReactNode }>) {
   return <html lang="en"><body>{children}</body></html>;

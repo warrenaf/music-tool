@@ -3,7 +3,7 @@
 import Script from "next/script";
 import { useEffect, useRef, useState } from "react";
 import { prepare } from "../lib/music";
-import Console from "./console";
+import { MusicConnection } from "./console";
 import Curator from "./curator";
 
 export default function Home() {
@@ -15,6 +15,7 @@ export default function Home() {
   const [notice, setNotice] = useState("");
   const [setupError, setSetupError] = useState(false);
   const connected = !!token;
+  const [connectionEpoch, setConnectionEpoch] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -59,6 +60,7 @@ export default function Home() {
   async function disconnect() {
     setBusy(true);
     setToken("");
+    setConnectionEpoch(previous => previous + 1);
     setNotice("Apple Music authorization expired or access was denied. Connect again with your subscriber account. If this persists, reload and check your MusicKit settings.");
     try { await kit.current?.unauthorize(); }
     catch { /* Reconnect on the next user gesture. */ }
@@ -68,14 +70,8 @@ export default function Home() {
   return <main>
     <Script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" strategy="afterInteractive"
       onError={() => { setSetupError(true); setNotice("MusicKit could not load. Check your internet connection, then reload."); }} />
-    <Console>{connected && kit.current ? <Curator player={kit.current} token={token} onAuthorizationError={disconnect} /> :
-      <div className="connection-screen">
-        <div className="standby-display" aria-hidden="true"><i /><i /><i /><i /><i /><i /><i /><i /><i /></div>
-        {setupError ? <button onClick={() => location.reload()}>Reload connection</button> :
-          <button onClick={connect} disabled={!ready || busy}>
-            {busy ? "Connecting…" : !ready ? "Preparing Apple Music…" : "Connect Apple Music"}
-          </button>}
-        <p className="notice" role="status">{notice}</p>
-      </div>}</Console>
+    <Curator key={connectionEpoch} player={kit.current} token={token} onAuthorizationError={disconnect} connectionNotice={notice}
+      connection={<MusicConnection connected={connected} ready={ready} busy={busy} retry={setupError}
+        connect={setupError ? () => location.reload() : connect}/>}/>
   </main>;
 }

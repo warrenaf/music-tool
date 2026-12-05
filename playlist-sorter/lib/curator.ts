@@ -1,6 +1,7 @@
+import { defaultSettings, type RecommendationSettings } from "./recommendation-settings";
 import type { Song } from "./music";
 import { mixVibes, normalize, repeatRules, songGenres } from "./variety";
-import { recordingKey, request, songKey, storefront } from "./pool";
+import { recordingKey, searchCatalogSongs, songKey } from "./pool";
 
 export type Feedback = { song: Song; rating?: number; note?: string; queued?: boolean; vibe?: string; listen?: "completed" | "skipped" };
 
@@ -20,8 +21,35 @@ function describe(song: Song) {
 }
 const similarity = (a: number[], b: number[]) => a.reduce((sum, value, i) => sum + value * b[i], 0);
 
-export async function picks(songs: Song[], seen: Set<string>, prompt: string, history: Feedback[], signal: AbortSignal, referencePool = songs) {
+function searchPhrase(instructions: string) {
+  return instructions.trim().replace(/^(?:please\s+)?(?:play|find|queue|put on)\s+/i, "").replace(/\s+by\s+/i, " ");
+}
+
+export function catalogPool(direction: string, token: string, signal: AbortSignal) {
+  const [positive] = direction.split(/\b(?:but avoid|avoid|without|exclude|no)\s+/i);
+  const examples = [...positive.matchAll(/\(([^()]+)\)|"([^"]+)"/g)]
+    .flatMap(([, list, title]) => title ? [title] : list.split(/[,;]/));
+  const request = positive.replace(/\([^()]*\)/g, " ").trim()
+    .replace(/^(?:i(?:'d like| want)(?: to (?:hear|listen to))?|play|find|give me)\s+/i, "")
+    .replace(/^(?:(?:some|something|a mix of|a blend of)\s+)+/i, "");
+  const style = request.split(/\s+(?:for|while|when)\s+/i)[0];
+  const phrases = [style, ...examples, ...style.split(/[,;]|\s+(?:and|or)\s+/i), request];
+  const unique = new Map<string, string>();
+  for (const phrase of phrases) {
+    const term = searchPhrase(phrase.trim().replace(/^(?:(?:only|just)\s+)?(?:songs|tracks|music)\s+by\s+/i, ""))
+      .replace(/\s+/g, " ").trim().slice(0, 100);
+    const key = normalize(term);
+    if (key) unique.set(key, term);
+  }
+  const terms = [...unique.values()].slice(0, 6);
+  return searchCatalogSongs(terms.length ? terms : ["music"], token, signal);
+}
+
+export async function picks(songs: Song[], seen: Set<string>, prompt: string, history: Feedback[], signal: AbortSignal, settings = defaultSettings, starred: ReadonlySet<string> = new Set(), referencePool = songs, oneOff = false) {
+  const {energy, variability} = settings;
   const recent = history.slice(-16);
+  const anchors = [...new Map([...referencePool, ...history.map(item => item.song)].map(song =>
+    [recordingKey(song), song])).entries()].filter(([key]) => starred.has(key)).slice(-8).map(([, song]) => song);
   const [positive, ...avoid] = prompt.split(/\b(?:but avoid|avoid|without|exclude|no)\s+/i);
   const vibes = mixVibes(positive, referencePool);
   const rules = repeatRules(prompt);
@@ -35,18 +63,22 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
   }
 
   const words = normalize(positive).split(" ").filter(word => word.length > 3);
-  let candidates = songs.filter(song => !seen.has(songKey(song))).map(song => {
+  const requestedTrack = oneOff ? normalize(searchPhrase(positive)) : "";
+  const playedRecordings = new Set(history.map(item => recordingKey(item.song)));
+  let candidates = songs.filter(song => !seen.has(songKey(song)) && !playedRecordings.has(recordingKey(song))).map(song => {
     const artist = normalize(song.attributes.artistName);
     const genres = songGenres(song);
     const text = normalize(describe(song));
     const lexical = words.reduce((n, word) => n + Number(text.includes(word)), 0);
+    const name = normalize(song.attributes.name);
+    const exact = requestedTrack === name || requestedTrack === name + " " + artist;
     const affinities = vibes.map(vibe => (vibe.artists.has(artist) ? 2 : 0)
       + (genres.some(genre => vibe.genres.has(genre)) ? 1 : 0));
-    return {song, artist, genres, affinities, lexical, sample:Math.random()};
+    return {song, artist, genres, affinities, lexical, exact, sample:Math.random()};
   });
   if (!candidates.length) return [];
   const requestedArtist = rules.onlyArtist && referencePool.some(song => normalize(song.attributes.artistName) === rules.onlyArtist);
-  const allowArtistRepeat = rules.artist || requestedArtist;
+  const allowArtistRepeat = rules.artist || requestedArtist || oneOff;
   if (requestedArtist) candidates = candidates.filter(item => item.artist === rules.onlyArtist);
   if (!candidates.length) return [];
   const newArtists = candidates.filter(item => item.artist !== lastArtist);
@@ -58,11 +90,19 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
 
   const instructions = [positive.trim() || "music", ...(avoid.length ? [avoid.join(" ").trim() || "music"] : [])];
   const notes = recent.flatMap((item, index) => item.note ? [{text:item.note, item, index}] : []).slice(-6);
-  const budget = 80 - instructions.length - vibes.length - recent.length - notes.length;
+  const tempoAnchors = [
+    "slow tempo, downtempo, slow ballad, ambient, adagio, relaxed slow beat",
+    "fast tempo, uptempo dance, fast punk, drum and bass, presto, rapid driving beat",
+  ];
+  const directionTexts = [...instructions, ...vibes.map(vibe => vibe.text)];
+  const contextTexts = [...directionTexts, ...recent.map(item => describe(item.song)), ...notes.map(note => note.text),
+    ...anchors.map(describe), ...tempoAnchors];
+  const budget = 80 - contextTexts.length;
   const shortlist = new Set<typeof candidates[number]>();
   const artistLimit = new Map<string, number>();
   const lexicalScore = (item: typeof candidates[number]) =>
-    item.lexical * 0.18 + item.sample - (allowArtistRepeat ? 0 : (artistCounts.get(item.artist) ?? 0) * 0.35);
+    Number(item.exact) * 5 + item.lexical * 0.18 + item.sample * (variability * 2)
+      - (allowArtistRepeat ? 0 : (artistCounts.get(item.artist) ?? 0) * 0.35);
   function take(ordered: typeof candidates, count: number, cap: number) {
     let added = 0;
     for (const item of ordered) {
@@ -82,20 +122,22 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
   if (shortlist.size < Math.min(budget, 12)) take(candidates, 12, Infinity);
 
   const shortlistItems = [...shortlist];
-  const texts = [...instructions, ...vibes.map(vibe => vibe.text), ...recent.map(item => describe(item.song)),
-    ...notes.map(note => note.text), ...shortlistItems.map(item => describe(item.song))];
+  const texts = [...contextTexts, ...shortlistItems.map(item => describe(item.song))];
   const response = await fetch("/api/curate", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({texts}), signal});
   if (!response.ok) throw Error("The local AI model is unavailable. Check the server connection and retry.");
   const {vectors} = await response.json() as {vectors: number[][]};
   const historyOffset = instructions.length + vibes.length;
   const noteOffset = historyOffset + recent.length;
+  const starOffset = noteOffset + notes.length;
+  const [slow, fast] = vectors.slice(contextTexts.length - tempoAnchors.length, contextTexts.length);
+  const tempoTarget = energy + (Math.random() - 0.5) * variability * Math.min(energy, 1 - energy);
   const vibeOrder = vibes.map(vibe => history.findLastIndex(item => item.vibe === vibe.label));
-  const ranked = shortlistItems.map(({song, artist, affinities}, i) => {
-    const vector = vectors[noteOffset + notes.length + i];
+  const ranked = shortlistItems.map(({song, artist, affinities, sample, exact}, i) => {
+    const vector = vectors[contextTexts.length + i];
     const vibeScores = vibes.map((_, j) => similarity(vector, vectors[instructions.length + j]) + affinities[j] * 0.4);
     const vibeIndex = vibeScores.length ? vibeScores.indexOf(Math.max(...vibeScores)) : -1;
     const vibe = vibes[vibeIndex]?.label;
-    let score = similarity(vector, vectors[0]) + (vibeScores[vibeIndex] ?? 0) * 0.6;
+    let score = similarity(vector, vectors[0]) * (oneOff ? 3 : 1) + (vibeScores[vibeIndex] ?? 0) * 0.6 + Number(exact) * 8;
     if (avoid.length) score -= similarity(vector, vectors[1]) * 0.85;
     if (!allowArtistRepeat) score -= (artistCounts.get(artist) ?? 0) * 0.28;
     let adjustment = 0;
@@ -112,28 +154,50 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
         * 0.3 * Math.pow(0.87, recent.length - index - 1);
     });
     score += Math.max(-0.65, Math.min(0.65, adjustment));
+    if (anchors.length) {
+      score += 1.35 * Math.max(...anchors.map((_, index) => similarity(vector, vectors[starOffset + index])));
+    }
+    const tempo = Math.max(0, Math.min(1, 0.5 + 1.75 * (similarity(vector, fast) - similarity(vector, slow))));
+    const tempoSpread = 0.17 + variability * 0.38;
+    score += (oneOff ? 0.4 : 1.6) * Math.exp(-0.5 * ((tempo - tempoTarget) / tempoSpread) ** 2);
+    score += sample * 0.8 * variability ** 2;
     return {song, vibe, score, lastVibeIndex:vibeOrder[vibeIndex] ?? -1};
   });
-  return ranked.sort((a,b) => a.lastVibeIndex - b.lastVibeIndex || b.score - a.score).slice(0,3);
+  // Rotate explicitly requested vibes at higher variability, while focused sessions favor the best match.
+  const rotateVibes = !oneOff && variability >= 0.5;
+  return ranked.sort((a,b) => (rotateVibes ? a.lastVibeIndex - b.lastVibeIndex : 0) || b.score - a.score).slice(0,3);
 }
 
-export async function surprise(pool: Song[], seen: Set<string>, prompt: string, history: Feedback[], seeds: Song[], token: string, signal: AbortSignal) {
-  const store = await storefront(token, signal);
-  const favorites = history.filter(item => weight(item) > 0).sort((a,b) => weight(b) - weight(a)).map(item => item.song);
+export async function surprise(pool: Song[], seen: Set<string>, prompt: string, history: Feedback[], seeds: Song[], token: string, signal: AbortSignal, settings: RecommendationSettings, starred: ReadonlySet<string>, oneOff = false) {
+  const favorites = history.filter(item => starred.has(recordingKey(item.song)) || weight(item) > 0).sort((a,b) => Number(starred.has(recordingKey(b.song))) - Number(starred.has(recordingKey(a.song))) || weight(b) - weight(a)).map(item => item.song);
   const anchors = [...favorites, ...seeds];
-  const terms = new Set([prompt.slice(0,100), ...anchors.slice(0,3).map(song => song.attributes.artistName),
+  const queryText = oneOff ? searchPhrase(prompt) : prompt;
+  const terms = new Set([queryText.slice(0,100), ...anchors.slice(0,3).map(song => song.attributes.artistName),
     ...anchors.slice(0,3).flatMap(song => song.attributes.genreNames ?? [])]);
-  const results = await Promise.all([...terms].slice(0,7).map(async term => {
-    const query = new URLSearchParams({types:"songs", term, limit:"25"});
-    const result = await request("/v1/catalog/" + store + "/search?" + query, token, signal);
-    return (result.results?.songs?.data ?? []) as Song[];
-  }));
+  const results = await searchCatalogSongs([...terms].filter(Boolean).slice(0,7), token, signal);
   const ids = new Set([...seen, ...pool.map(songKey)]);
   const recordings = new Set([...pool, ...history.map(item => item.song), ...seeds].map(recordingKey));
   const outside = new Map<string, Song>();
-  for (const song of results.flat()) {
+  for (const song of results) {
     if (!ids.has(songKey(song)) && !recordings.has(recordingKey(song))) outside.set(songKey(song), song);
   }
-  const [pick] = await picks([...outside.values()], seen, prompt, history, signal, pool);
+  const [pick] = await picks([...outside.values()], seen, prompt, history, signal, settings, starred, pool, oneOff);
   return pick;
+}
+
+export function replayTrack(history: Feedback[], pool: Song[], settings: RecommendationSettings, starred: ReadonlySet<string>) {
+  const inside = new Set(pool.map(recordingKey));
+  const latest = new Map(history.map((item, index) => [recordingKey(item.song), {item, index}]));
+  const eligible = [...latest].flatMap(([key, {item, index}]) => {
+    const favorite = starred.has(key);
+    if ((settings.outside === 0 && !inside.has(key)) || (settings.outside === 1 && inside.has(key))) return [];
+    if (settings.replay === 1 ? !favorite : !favorite && (item.rating ?? 0) < 6) return [];
+    const age = history.length - 1 - index;
+    const rating = item.rating ?? 5;
+    return [{item, age, weight:(favorite ? 12 : 1) * rating * Math.min(1, (age + 1) / 5)}];
+  });
+  const older = eligible.filter(candidate => candidate.age > 0);
+  const candidates = older.length || settings.replay < 1 ? older : eligible;
+  let draw = Math.random() * candidates.reduce((total, candidate) => total + candidate.weight, 0);
+  return candidates.find(candidate => (draw -= candidate.weight) < 0)?.item;
 }

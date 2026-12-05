@@ -1,4 +1,5 @@
 import type { Feedback } from "./curator";
+import type { RecommendationSettings } from "./recommendation-settings";
 import type { Song } from "./music";
 import type { Resource, SourceCategory } from "./pool";
 
@@ -10,7 +11,9 @@ export type Session = {
   current?: Song;
   queue: Song[];
   manual: Song[];
+  nextRequest?: string;
   mystery?: boolean;
+  variability?: number;
 };
 
 export type Snapshot = {
@@ -21,6 +24,14 @@ export type Snapshot = {
   term: string;
   prompt: string;
   position: number;
+  draftVariability?: number;
+  settings?: RecommendationSettings;
+  catalogSetup?: CatalogSetup & {selection?: {query: string}};
+};
+
+export type CatalogSetup = {
+  enabled: boolean;
+  direction: string;
 };
 
 export type SavedSession = { id: string; title: string; savedAt: number };
@@ -53,13 +64,25 @@ export async function listSessions(): Promise<SavedSession[]> {
   return all.sort((a, b) => b.savedAt - a.savedAt);
 }
 
-export async function loadSession(id: string): Promise<Snapshot | undefined> {
-  return read("sessions", store => store.get(id));
+export async function loadSession(id: string) {
+  const db = await openDatabase();
+  try {
+    return await new Promise<{snapshot: Snapshot; title: string} | undefined>((resolve, reject) => {
+      const transaction = db.transaction(["sessions", "summaries"]);
+      const snapshot = transaction.objectStore("sessions").get(id);
+      const summary = transaction.objectStore("summaries").get(id);
+      transaction.oncomplete = () => {
+        const saved = snapshot.result as Snapshot | undefined;
+        resolve(saved && {snapshot:saved, title:summary.result?.title ?? saved.session.prompt});
+      };
+      transaction.onabort = () => reject(transaction.error);
+    });
+  } finally { db.close(); }
 }
 
-export async function saveSession(id: string, snapshot: Snapshot) {
+export async function saveSession(id: string, snapshot: Snapshot, title: string) {
   const db = await openDatabase();
-  const summary: SavedSession = {id, title:snapshot.session.prompt, savedAt:Date.now()};
+  const summary: SavedSession = {id, title, savedAt:Date.now()};
   try {
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction(["sessions", "summaries"], "readwrite");
@@ -69,5 +92,39 @@ export async function saveSession(id: string, snapshot: Snapshot) {
       transaction.objectStore("summaries").put(summary);
     });
     return summary;
+  } finally { db.close(); }
+}
+
+export async function renameSession(id: string, title: string) {
+  const db = await openDatabase();
+  try {
+    return await new Promise<SavedSession | undefined>((resolve, reject) => {
+      const transaction = db.transaction("summaries", "readwrite");
+      const summaries = transaction.objectStore("summaries");
+      const request = summaries.get(id);
+      let renamed: SavedSession | undefined;
+      request.onsuccess = () => {
+        const summary = request.result as SavedSession | undefined;
+        if (summary) {
+          renamed = {...summary, title};
+          summaries.put(renamed);
+        }
+      };
+      transaction.oncomplete = () => resolve(renamed);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  } finally { db.close(); }
+}
+
+export async function deleteSession(id: string) {
+  const db = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction(["sessions", "summaries"], "readwrite");
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error);
+      transaction.objectStore("sessions").delete(id);
+      transaction.objectStore("summaries").delete(id);
+    });
   } finally { db.close(); }
 }

@@ -1,14 +1,24 @@
-﻿# Sleevenote
+# Distillate
 
-Sleevenote builds adaptive Apple Music listening sessions.
+Distillate builds adaptive Apple Music listening sessions.
 
 ## Start an adaptive session
 
-Connect Apple Music, then search **My library** for your main playlist. Add it and any other playlists, artists, albums, or individual songs. Switch to **Apple Music catalog** to add catalog sources to the same pool. Write what you want to hear and choose **Start listening**.
+Connect Apple Music and open **Select music sources** in Session configuration. Search **My library** or the **Apple Music catalog** for playlists, artists, albums, and individual songs. Select your sources, choose **Done**, describe the sound you want under **Listening direction**, then choose **Create new session**.
 
-The curator uses a local MiniLM text-embedding model to compare your instructions with track metadata. For a large pool it considers a fresh shortlist with both likely matches and a random sample. Finishing or skipping a track changes the weight given to similar songs. A **1–10** rating updates the upcoming choices immediately. **Update direction** applies a new description while keeping session feedback. Turn on **?** to look for a matching track outside the pool whenever the session needs a new pick. **+** adds the current track to your default Apple Music playlist. Choose or change that playlist with the **Output** gear.
+To start without choosing a music source, set **Session source** to **No source**, describe what you want to hear in **Listening direction**, and choose **Create new session**. Distillate searches Apple Music for songs using your description and ranks the results against it. Use **Refresh session** to search again with an updated direction.
 
-The model downloads on first use and is cached in `.next/cache/curator`. Prompts and listening feedback are processed by your local server. Mystery track discovery sends search terms to Apple Music. The queue and feedback last for the current session.
+In **Session setup**, use **Refresh session** to apply source and direction edits while keeping your playback history, ratings, and manual queue. **Session settings** applies Variability, Energy, Outside the pool, and Replay frequency to the next automatic recommendation. Energy uses tempo cues in song metadata. Star tracks to make them stronger vibe references and more likely to replay. Stars are stored in this browser.
+
+**Add to playlist** writes the current track to the destination Apple Music playlist. Use **Change** beside its name to choose another destination. **Save session** prompts for a title on the first save and updates that snapshot on later saves. Double-click the title to rename the session. In **Load session**, choose a snapshot to load it at its saved position or use **Delete** to remove it. Narrow windows offer Player, Configuration, and Management tabs with playback controls available on each.
+
+The model downloads on first use and is cached in `.next/cache/curator`. Prompts and listening feedback are processed by your local server. Mystery track discovery sends search terms to Apple Music. Saved sessions include their queue and feedback.
+
+## Tempo-driven discs
+
+Tempo data provided by [GetSongBPM](https://getsongbpm.com/).
+
+Set `GETSONGBPM_API_KEY` in `.env.local` and restart the server to enable tempo lookup. Distillate sends each current track’s title and artist to GetSongBPM. A confident match displays the BPM beside the provider credit and pulses both discs once per beat interval using the playback position. BPM supplies an average tempo, so the pulse can be offset from the recording’s downbeat. Missing or conflicting tempos leave the ambient animation active. [GetSongBPM API and key registration](https://getsongbpm.com/api)
 
 ## Run on Windows
 
@@ -26,7 +36,7 @@ This workspace already has a configured `.env.local`. On a fresh checkout, edit 
 npm.cmd run dev
 ```
 
-Open **http://127.0.0.1:3000** in Edge. Tap **Connect Apple Music**, allow Apple's sign-in window, and use the **subscriber account** whose library you want to sort. Ctrl+C stops the server.
+Open **http://127.0.0.1:3000** in Edge. Tap **Connect music**, allow Apple's sign-in window, and use the **subscriber account** whose library you want to sort. Ctrl+C stops the server.
 
 ## Test on iPhone over private Wi-Fi
 
@@ -37,7 +47,7 @@ Keep the PC awake and both devices on your own Wi-Fi with internet access. Use a
 
 ```powershell
 $lanIP = '192.168.1.42'
-$tlsDir = Join-Path $env:LOCALAPPDATA 'SleevenoteTLS'
+$tlsDir = Join-Path $env:LOCALAPPDATA 'DistillateTLS'
 New-Item -ItemType Directory -Force $tlsDir | Out-Null
 mkcert -install
 mkcert -cert-file "$tlsDir\lan.pem" -key-file "$tlsDir\lan-key.pem" $lanIP
@@ -50,7 +60,7 @@ mkcert -cert-file "$tlsDir\lan.pem" -key-file "$tlsDir\lan-key.pem" $lanIP
 
 ## Check the flow
 
-Connect Apple Music, select sources from more than one type, and start a session. Test Play and Pause, rate a track, skip it, and use **Mystery track next**. Let a song finish to check that playback advances on its own.
+Connect Apple Music, select sources from more than one type, and start a session. Test Play and Pause, rate a track, skip it, and enable **Outside the pool**. Let a song finish to check that playback advances on its own.
 
 From the app folder, run:
 

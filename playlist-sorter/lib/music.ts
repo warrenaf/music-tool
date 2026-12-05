@@ -1,3 +1,5 @@
+import { appName } from "./branding";
+
 export type Kit = {
   readonly currentPlaybackTime: number;
   readonly currentPlaybackDuration: number;
@@ -34,7 +36,7 @@ export function prepare() {
   configuration ??= (async () => {
     if (!window.isSecureContext) throw Error("Open this app using private HTTPS on iPhone or localhost on your PC.");
     if (!window.MusicKit) throw Error("Apple MusicKit is unavailable. Check your connection and reload.");
-    return window.MusicKit.configure({ developerToken: await developerToken(), app: { name: "Sleevenote", build: "1" } });
+    return window.MusicKit.configure({ developerToken: await developerToken(), app: { name: appName, build: "1" } });
   })().catch(error => { configuration = undefined; throw error });
   return configuration;
 }

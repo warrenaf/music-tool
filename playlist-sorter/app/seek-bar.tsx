@@ -9,7 +9,7 @@ function clock(seconds: number) {
 }
 
 export default function SeekBar({player, active, initialPosition, disabled, onSeek}: {
-  player: Kit;
+  player: Kit | null;
   active: boolean;
   initialPosition: number;
   disabled: boolean;
@@ -19,9 +19,10 @@ export default function SeekBar({player, active, initialPosition, disabled, onSe
   const [scrub, setScrub] = useState<number>();
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || !player) return;
+    const kit = player;
     function update() {
-      const {currentPlaybackTime, currentPlaybackDuration} = player;
+      const {currentPlaybackTime, currentPlaybackDuration} = kit;
       const duration = Number.isFinite(currentPlaybackDuration) ? Math.max(0, currentPlaybackDuration) : 0;
       const time = Number.isFinite(currentPlaybackTime) ? Math.max(0, Math.min(currentPlaybackTime, duration)) : 0;
       setTiming({time, duration});

@@ -1,55 +1,94 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AppleError, type Kit, type Song } from "../lib/music";
-import { picks, skipFeedback, surprise, type Feedback } from "../lib/curator";
+import { catalogPool, picks, replayTrack, skipFeedback, surprise, type Feedback } from "../lib/curator";
 import OutputDialog from "./output-dialog";
+import { usePlaylistOutput } from "./use-playlist-output";
 import WritingDrawer from "./writing-drawer";
-import SeekBar from "./seek-bar";
+import PlayerPanel from "./player-panel";
+import ConfigurationPanel from "./configuration-panel";
+import SourcePicker from "./source-picker";
+import { Icon } from "./instruments";
+import { Workspace } from "./console";
+import SessionDialog from "./session-dialog";
 import QueueDialog from "./queue-dialog";
-import { listSessions, loadSession, saveSession, type SavedSession, type Session } from "../lib/sessions";
-import { addToOutput, outputContains, outputPlaylists, searchSources, sessionPool, songKey, type SourceCategory, type Resource } from "../lib/pool";
+import { deleteSession, listSessions, loadSession, renameSession, saveSession, type CatalogSetup, type SavedSession, type Session } from "../lib/sessions";
+import { searchSources, sessionPool, recordingKey, songKey, type SourceCategory, type Resource } from "../lib/pool";
 
-const sourceLabels = {playlists: "Playlists", artists: "Artists", albums: "Albums", songs: "Songs"};
-const sourceTypes = Object.keys(sourceLabels) as SourceCategory[];
-const key = (source: Resource) => source.type + "/" + source.id;
+import { defaultSettings } from "../lib/recommendation-settings";
 
-const outputKey = "sleevenote:output";
-type Output = {id: string; name: string};
-const outputTrackKey = (track: Song, playlistId: string) => JSON.stringify([playlistId, songKey(track)]);
+const starsKey = "sleevenote:stars";
+const defaultCatalogSetup: CatalogSetup = {enabled:false, direction:""};
 
-function readOutput(): Output | undefined {
-  try {
-    const output = JSON.parse(localStorage.getItem(outputKey) ?? "null");
-    if (typeof output?.id === "string" && typeof output.name === "string") return output;
-  } catch { /* Browser storage may be unavailable. */ }
-}
-
-export default function Curator({player, token, onAuthorizationError}: {player: Kit; token: string; onAuthorizationError: () => void}) {
-  const [output, setOutput] = useState(readOutput);
-  const [outputPicker, setOutputPicker] = useState<{playlists: Resource[]; track?: Song}>();
-  const [added, setAdded] = useState(() => new Set<string>());
-  const [existingTrack, setExistingTrack] = useState<string>();
+export default function Curator({player, token, onAuthorizationError, connectionNotice, connection}: {connection: ReactNode; connectionNotice: string; player: Kit | null; token: string; onAuthorizationError: () => void}) {
+  const [tab, setTab] = useState<"player" | "configuration" | "management">("player");
+  const workspace = useRef<HTMLDivElement>(null);
+  const [fullscreen, setFullscreen] = useState<"native" | "expanded">();
+  const [sourcePicker, setSourcePicker] = useState(false);
+  const [catalogSetup, setCatalogSetup] = useState(defaultCatalogSetup);
+  const [settings, setSettings] = useState(defaultSettings);
+  const [starred, setStarred] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    try {
+      const stored: unknown = JSON.parse(localStorage.getItem(starsKey) ?? "[]");
+      if (Array.isArray(stored)) setStarred(new Set(stored.filter(key => typeof key === "string")));
+    } catch { /* Keep favorites available in memory. */ }
+  }, []);
+  const [title, setTitle] = useState<string>();
+  const [sessionDialog, setSessionDialog] = useState<{mode:"save" | "rename"} | {mode:"delete"; item:SavedSession}>();
   const [sources, setSources] = useState<Resource[]>([]);
   const [scope, setScope] = useState("library");
   const [categories, setCategories] = useState<SourceCategory[]>(["playlists"]);
   const [term, setTerm] = useState("");
   const [results, setResults] = useState<Resource[]>([]);
   const [prompt, setPrompt] = useState("");
+  const [requestDraft, setRequestDraft] = useState("");
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
   const [playing, setPlaying] = useState(false);
-  const [editor, setEditor] = useState<"note" | "direction">();
+  const [editor, setEditor] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [saved, setSaved] = useState<SavedSession[]>();
   const savedId = useRef<string | undefined>(undefined);
   const resumePosition = useRef(0);
   const [session, setSession] = useState<Session>();
+  const track = session?.current;
+  const playlist = usePlaylistOutput(token, track, onAuthorizationError);
+  const {output, picker:outputPicker} = playlist;
   const latest = useRef<Session | undefined>(undefined);
   const controller = useRef<AbortController | null>(null);
   const loaded = useRef("");
   const [finished, setFinished] = useState("");
+  const selectedDirection = (catalogSetup.enabled ? catalogSetup.direction : prompt).trim();
   function commit(next: Session) { latest.current = next; setSession(next); }
+
+  useEffect(() => {
+    function syncFullscreen() {
+      setFullscreen(previous => document.fullscreenElement === workspace.current ? "native" :
+        previous === "native" ? undefined : previous);
+    }
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    return () => document.removeEventListener("fullscreenchange", syncFullscreen);
+  }, []);
+
+  async function toggleFullscreen() {
+    const target = workspace.current;
+    if (!target) return;
+    if (document.fullscreenElement === target) {
+      await document.exitFullscreen();
+    } else if (fullscreen) {
+      setFullscreen(undefined);
+    } else {
+      if (document.fullscreenEnabled && target.requestFullscreen) {
+        try {
+          await target.requestFullscreen();
+          return;
+        } catch { /* Use the viewport when browser fullscreen is unavailable. */ }
+      }
+      setFullscreen("expanded");
+    }
+  }
 
   async function run(status: string, work: (signal: AbortSignal) => Promise<void>) {
     if (controller.current) return;
@@ -67,6 +106,7 @@ export default function Curator({player, token, onAuthorizationError}: {player: 
   }
 
   useEffect(() => {
+    if (!player) return;
     const states = window.MusicKit?.PlaybackStates;
     const changed = ({state}: {state: number}) => {
       if (!loaded.current || !states) return;
@@ -85,6 +125,7 @@ export default function Curator({player, token, onAuthorizationError}: {player: 
   }, [player]);
 
   async function play(song: Song, signal: AbortSignal) {
+    if (!player) throw Error("Connect Apple Music to play a track.");
     const id = songKey(song);
     if (loaded.current !== id) {
       loaded.current = "";
@@ -111,7 +152,7 @@ export default function Curator({player, token, onAuthorizationError}: {player: 
   }
 
   async function switchTrack(next: Session, signal: AbortSignal, autoplay = true) {
-    if (loaded.current) await player.pause();
+    if (loaded.current) await player?.pause();
     signal.throwIfAborted();
     loaded.current = "";
     resumePosition.current = 0;
@@ -122,17 +163,28 @@ export default function Curator({player, token, onAuthorizationError}: {player: 
   }
 
   async function advance(outcome: Feedback["listen"], signal: AbortSignal) {
-    const old = latest.current;
+    let old = latest.current;
     if (!old) return;
-    const index = old.feedback.findIndex(item => item.song === old.current);
+    const currentTrack = old.current;
+    const index = old.feedback.findIndex(item => item.song === currentTrack);
     const following = index >= 0 ? old.feedback[index + 1]?.song : undefined;
+    const feedback = old.feedback.map((item, position) =>
+      position === index && !following ? {...item, listen: outcome} : item);
+    const nextRequest = old.nextRequest;
+    if (nextRequest) {
+      const requested = await recommend({...old, feedback, nextRequest:undefined}, signal, {nextRequest});
+      if (requested.current) {
+        setRequestDraft(previous => previous.trim() === nextRequest ? "" : previous);
+        await switchTrack(requested, signal);
+        return;
+      }
+      old = {...old, nextRequest:undefined};
+      setMessage("No eligible track was found for that request.");
+    }
     if (following && !old.manual.length) {
       await switchTrack({...old, current:following}, signal);
       return;
     }
-
-    const feedback = old.feedback.map((item, position) =>
-      position === index && !following ? {...item, listen: outcome} : item);
     const [manual, ...remaining] = old.manual;
     if (manual) {
       const current = {...manual};
@@ -141,19 +193,44 @@ export default function Curator({player, token, onAuthorizationError}: {player: 
       await switchTrack({...old, current, feedback, seen, manual:remaining}, signal);
       return;
     }
-    const ranked = await picks(old.pool, old.seen, old.prompt, feedback, signal);
-    const mystery = old.mystery && await surprise(old.pool, old.seen, old.prompt, feedback,
-      [...ranked.map(pick => pick.song), ...old.queue, ...(old.current ? [old.current] : [])], token, signal);
-    const pick = mystery || ranked.shift();
-    const current = pick?.song;
-    const seen = new Set(old.seen);
-    if (current && !seen.has(songKey(current))) {
-      seen.add(songKey(current));
-      feedback.push({song:current, vibe:pick?.vibe});
+    const next = await recommend({...old, feedback}, signal);
+    await switchTrack(next, signal);
+    if (!next.current) showRecommendationStatus();
+  }
+
+  async function recommend(base: Session, signal: AbortSignal, {nextRequest, fromPool = false}: {
+    nextRequest?: string; fromPool?: boolean;
+  } = {}): Promise<Session> {
+    const {pool, seen, feedback} = base;
+    const instructions = nextRequest ?? base.prompt;
+    const outside = fromPool ? 0 : settings.outside;
+    const replay = nextRequest || fromPool ? 0 : settings.replay;
+    const repeat = replay > 0 && Math.random() < replay ? replayTrack(feedback, pool, settings, starred) : undefined;
+    const discover = () => surprise(pool, seen, instructions, feedback, nextRequest ? [] : base.queue, token, signal, settings, starred, !!nextRequest);
+    const fresh = () => picks(pool, seen, instructions, feedback, signal, settings, starred, pool, !!nextRequest);
+    const playOutside = !repeat && replay < 1 && outside > 0 && Math.random() < outside;
+    let ranked: Awaited<ReturnType<typeof picks>> = [];
+    let pick = repeat;
+    if (!pick && replay < 1) {
+      if (playOutside) pick = await discover();
+      if (!pick && outside < 1) {
+        ranked = await fresh();
+        pick = ranked.shift();
+      }
+      if (!pick && !playOutside && outside > 0) pick = await discover();
     }
-    await switchTrack({...old, current, seen, feedback, queue:ranked.map(pick => pick.song)}, signal);
-    if (old.mystery && !mystery) setMessage("No matching mystery track was found outside your pool.");
-    else if (!current) setMessage("You’ve heard every song in this pool. Choose a mystery track or start a new session.");
+    signal.throwIfAborted();
+    if (!pick) return {...base, current:undefined, queue:[]};
+    const current = {...pick.song};
+    const entry = {song:current, vibe:pick.vibe, rating:repeat?.rating, note:repeat?.note};
+    return {...base, current, seen:new Set(seen).add(songKey(current)), feedback:[...feedback, entry],
+      queue:nextRequest ? base.queue : ranked.map(item => item.song)};
+  }
+
+  function showRecommendationStatus() {
+    if (settings.replay === 1) setMessage("No starred tracks are eligible to replay. Adjust your session settings.");
+    else if (settings.outside === 1) setMessage("No new tracks were found outside the pool.");
+    else setMessage("No new tracks are available. Adjust your session settings or refresh your source pool.");
   }
 
   function previous() {
@@ -171,45 +248,92 @@ export default function Curator({player, token, onAuthorizationError}: {player: 
     }
   }, [finished, busy, outputPicker, queueOpen, editor]);
 
+  async function configuredPool(signal: AbortSignal) {
+    if (!catalogSetup.enabled) return sessionPool(sources, token, signal);
+    const pool = await catalogPool(selectedDirection, token, signal);
+    if (!pool.length) throw Error("No Apple Music songs matched your direction. Try a genre, artist, or song name.");
+    return pool;
+  }
+
   function start() {
-    void run("Building your pool and choosing tracks…", async signal => {
-      const pool = await sessionPool(sources, token, signal);
-      const [first, ...queue] = await picks(pool, new Set(), prompt.trim(), [], signal);
-      if (!first) throw Error("These sources contain no songs. Choose another source.");
-      signal.throwIfAborted();
-      if (loaded.current) await player.pause();
-      loaded.current = ""; setPlaying(false);
-      const current = first.song;
-      commit({pool, prompt:prompt.trim(), seen:new Set([songKey(current)]), feedback:[{song:current, vibe:first.vibe}], current, queue:queue.map(pick => pick.song), manual:[]});
-      await play(current, signal);
-    });
-  }
-
-  function newSession() {
-    void run("Ending session…", async signal => {
-      if (loaded.current) await player.pause();
-      signal.throwIfAborted();
-      loaded.current = "";
-      latest.current = undefined;
+    void run(catalogSetup.enabled ? "Searching Apple Music and choosing tracks…" : "Building your pool and choosing tracks…", async signal => {
+      const pool = await configuredPool(signal);
+      if (!pool.length && settings.outside < 1) {
+        throw Error("These sources contain no songs. Choose another source.");
+      }
+      const next = await recommend({pool, prompt:selectedDirection, seen:new Set(), feedback:[], queue:[], manual:[]},
+        signal, {fromPool:catalogSetup.enabled});
+      await switchTrack(next, signal, false);
       savedId.current = undefined;
-      resumePosition.current = 0;
-      setPlaying(false);
-      setFinished("");
-      setSession(undefined);
+      setTitle(undefined);
+      setRequestDraft("");
+      setTab("player");
+      if (next.current) await play(next.current, signal);
+      else showRecommendationStatus();
     });
   }
 
-  function save() {
+  function refresh() {
+    if (!session) return;
+    void run("Refreshing session…", async signal => {
+      const pool = await configuredPool(signal);
+      if (!pool.length) throw Error("These sources contain no songs. Choose another source.");
+      signal.throwIfAborted();
+      commit({...session, pool, prompt:selectedDirection, queue:[]});
+      if (!session.current) await advance(undefined, signal);
+      else setMessage("Session refreshed.");
+    });
+  }
+
+  function save(name: string) {
     if (!session) return;
     void run("Saving session…", async () => {
       const id = savedId.current ?? crypto.randomUUID();
       const playhead = session.current && loaded.current === songKey(session.current)
-        ? player.currentPlaybackTime : resumePosition.current;
+        ? player?.currentPlaybackTime ?? 0 : resumePosition.current;
       const position = Number.isFinite(playhead) ? Math.max(0, playhead) : 0;
-      const summary = await saveSession(id, {session, sources, categories, scope, term, prompt, position});
+      const summary = await saveSession(id, {session, sources, categories, scope, term, prompt, position, settings, catalogSetup}, name);
       savedId.current = id;
-      setSaved(previous => [summary, ...(previous ?? []).filter(item => item.id !== id)]);
+      setTitle(summary.title);
+      setSaved(previous => previous && [summary, ...previous.filter(item => item.id !== id)]);
+      setSessionDialog(undefined);
       setMessage("Session saved.");
+    });
+  }
+
+  function saveOrPrompt() {
+    if (savedId.current && title !== undefined) {
+      save(title);
+      return;
+    }
+    setMessage("");
+    setSessionDialog({mode:"save"});
+  }
+
+  function rename(name: string) {
+    const id = savedId.current;
+    if (!id) {
+      setTitle(name);
+      setSessionDialog(undefined);
+      return;
+    }
+    void run("Renaming session…", async () => {
+      const summary = await renameSession(id, name);
+      if (!summary) throw Error("This saved session could not be found.");
+      setTitle(summary.title);
+      setSaved(previous => previous?.map(item => item.id === id ? summary : item));
+      setSessionDialog(undefined);
+      setMessage("Session renamed.");
+    });
+  }
+
+  function remove(id: string) {
+    void run("Deleting session…", async () => {
+      await deleteSession(id);
+      if (savedId.current === id) savedId.current = undefined;
+      setSaved(previous => previous?.filter(item => item.id !== id));
+      setSessionDialog(undefined);
+      setMessage("Saved session deleted.");
     });
   }
 
@@ -219,8 +343,9 @@ export default function Curator({player, token, onAuthorizationError}: {player: 
 
   function restore(id: string) {
     void run("Restoring session…", async signal => {
-      const snapshot = await loadSession(id);
-      if (!snapshot) throw Error("This saved session could not be found.");
+      const stored = await loadSession(id);
+      if (!stored) throw Error("This saved session could not be found.");
+      const {snapshot, title} = stored;
       await switchTrack(snapshot.session, signal, false);
       resumePosition.current = snapshot.position;
       savedId.current = id;
@@ -230,192 +355,151 @@ export default function Curator({player, token, onAuthorizationError}: {player: 
       setTerm(snapshot.term);
       setResults([]);
       setPrompt(snapshot.prompt);
+      const catalog = snapshot.catalogSetup;
+      setCatalogSetup(catalog ? {enabled:catalog.enabled, direction:catalog.direction.trim() || catalog.selection?.query || ""} : defaultCatalogSetup);
+      setRequestDraft(snapshot.session.nextRequest ?? "");
+      setTitle(title);
+      setSettings(snapshot.settings ?? {
+        ...defaultSettings,
+        variability:(snapshot.draftVariability ?? snapshot.session.variability ?? 50) / 100,
+        outside:snapshot.session.mystery ? 1 : 0,
+      });
+      setSaved(undefined);
+      setTab("player");
     });
   }
 
-  function revise(instructions: string, change?: Pick<Feedback, "rating" | "note">) {
+  function revise(change: Pick<Feedback, "rating" | "note">) {
     if (!session) return;
     void run("Updating your queue…", async signal => {
-      const feedback = session.feedback.map(item => change && item.song === session.current ? {...item, ...change} : item);
-      const queue = await picks(session.pool, session.seen, instructions, feedback, signal);
+      const currentKey = session.current && recordingKey(session.current);
+      const feedback = session.feedback.map(item => recordingKey(item.song) === currentKey ? {...item, ...change} : item);
+      const queue = await picks(session.pool, session.seen, session.prompt, feedback, signal, settings, starred);
       signal.throwIfAborted();
-      commit({...session, feedback, prompt:instructions, queue:queue.map(pick => pick.song)});
-      if (!change) setPrompt(instructions);
-      setEditor(undefined);
+      commit({...session, feedback, queue:queue.map(pick => pick.song)});
+      setEditor(false);
       if (change?.note) setMessage("Feedback submitted.");
     });
   }
 
-  function toggleMystery() {
-    if (!session || controller.current) return;
-    commit({...session, mystery:!session.mystery});
-    if (!session.current && !session.mystery) {
-      void run("Finding a mystery track…", signal => advance(undefined, signal));
-    }
-  }
-
-  function chooseOutput(track?: Song) {
-    void run("Loading output playlists…", async signal => {
-      const playlists = await outputPlaylists(token, signal);
-      signal.throwIfAborted();
-      setOutputPicker({playlists, track});
-    });
-  }
-
-  function addTrack(track: Song, destination: Output) {
-    void run("Adding track…", async signal => {
-      const trackId = outputTrackKey(track, destination.id);
-      if (added.has(trackId)) return;
-      const didAdd = await addToOutput(track, destination.id, token, signal);
-      setAdded(previous => new Set(previous).add(trackId));
-      setMessage(didAdd ? "Added to " + destination.name + "." : "Already in " + destination.name + ".");
-    });
-  }
-
-  function setDefault(playlist: Resource) {
-    const destination = {id:playlist.id, name:playlist.attributes.name};
-    const track = outputPicker?.track;
-    try { localStorage.setItem(outputKey, JSON.stringify(destination)); }
+  function toggleStar(track: Song) {
+    const key = recordingKey(track);
+    const next = new Set(starred);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setStarred(next);
+    try { localStorage.setItem(starsKey, JSON.stringify([...next])); }
     catch { /* Keep the selection in memory if browser storage is unavailable. */ }
-    setOutput(destination);
-    setOutputPicker(undefined);
-    if (track) addTrack(track, destination);
   }
-
-  const heading = useRef<HTMLHeadingElement>(null);
-  const inSession = !!session;
-  useEffect(() => { heading.current?.focus(); }, [inSession]);
 
   const disabled = !!busy || !!outputPicker || queueOpen;
-  const track = session?.current;
-  const playlistId = output?.id;
-  const trackId = track && playlistId ? outputTrackKey(track, playlistId) : undefined;
-  const savedThisSession = !!trackId && added.has(trackId);
-  const alreadyAdded = !!trackId && (savedThisSession || existingTrack === trackId);
-  useEffect(() => {
-    if (!track || !playlistId || !trackId || savedThisSession) return;
-    const check = new AbortController();
-    void outputContains(track, playlistId, token, check.signal).then(exists => {
-      if (!check.signal.aborted) setExistingTrack(exists ? trackId : undefined);
-    }).catch(() => {
-      // Adding a track rechecks membership and reports any error.
-    });
-    return () => check.abort();
-  }, [track, playlistId, trackId, token, savedThisSession]);
 
   const feedback = session?.feedback.find(item => item.song === track);
   const rating = feedback?.rating;
-  const artwork = track?.attributes.artwork?.url?.replace("{w}", "480").replace("{h}", "480");
   const hasPrevious = !!session && (track ? session.feedback.findIndex(item => item.song === track) > 0 : !!session.feedback.length);
-  return <div className="curator" data-playing={playing}>
-    <button className="secondary icon-button output-settings" aria-label={output ? "Change output" : "Output"}
-      title={output ? "Change output: " + output.name : "Output"} disabled={disabled} onClick={() => chooseOutput()}>
-      <span aria-hidden="true">⚙︎</span>
-    </button>
-    {!session ? <section className="panel pool-panel">
-      <h1 ref={heading} tabIndex={-1}>Song pool</h1>
-      <div className="pool-sources">
-      <label className="field">Search in<select disabled={disabled} value={scope} onChange={e => {setScope(e.target.value); setResults([]);}}>
-        <option value="library">My library</option><option value="catalog">Apple Music catalog</option></select></label>
-      <fieldset className="source-types">
-        <legend>Source types</legend>
-        <div className="source-fields">{sourceTypes.map(type => <label className="scope" key={type}>
-          <input type="checkbox" checked={categories.includes(type)} disabled={disabled} onChange={e => {
-            const checked = e.target.checked;
-            setCategories(previous => checked ? [...previous, type] : previous.filter(item => item !== type));
-            setResults([]);
-          }} />{sourceLabels[type]}
-        </label>)}</div>
-      </fieldset>
-      <form className="criteria-search" onSubmit={e => {
-        e.preventDefault();
-        if (!categories.length || !term.trim()) return;
-        void run("Searching…", async signal => {
-          const matches = await searchSources(categories, term.trim(), scope === "catalog", token, signal);
+  const ready = !!token && !disabled && (catalogSetup.enabled || !!sources.length) && !!selectedDirection;
+  const destination = <button className="destination" aria-label="Change output" title={output?.name ?? "Choose a destination playlist"}
+    disabled={!token || disabled || playlist.loadingPicker} onClick={()=>{setMessage(""); void playlist.chooseOutput();}}>
+    <Icon name="playlist" size={17}/>
+    <span className="destination-copy"><span className="micro">Destination playlist</span><span>{output?.name ?? "Choose playlist"}</span></span>
+    <Icon name="chevron" size={13}/>
+  </button>;
+  return <div ref={workspace} className="workspace" data-tab={tab} data-player-fullscreen={!!fullscreen}
+    onKeyDown={event=>{
+      if (fullscreen === "expanded" && event.key === "Escape" && !event.currentTarget.querySelector("dialog[open]")) {
+        setFullscreen(undefined);
+      }
+    }}>
+    <Workspace title={title ?? "Untitled session"} connection={connection} destination={destination} canSave={!!session && !disabled}
+      onSave={saveOrPrompt}
+      onRename={session ? ()=>{setMessage(""); setSessionDialog({mode:"rename"});} : undefined}
+      playing={playing} status={busy || message || playlist.notice || connectionNotice}
+      tabs={<nav className="tabs" aria-label="Dashboard panels">
+        {(["player","configuration","management"] as const).map((key,i)=><button key={key} aria-pressed={tab === key} onClick={()=>setTab(key)}>
+          <Icon name={key === "player" ? "player" : key === "configuration" ? "sliders" : "folder"} size={15}/>
+          {["Player","Configuration","Management"][i]}</button>)}</nav>}>
+      <PlayerPanel player={player} track={track} playing={playing} session={!!session} busy={disabled}
+        fullscreen={!!fullscreen} onToggleFullscreen={()=>void toggleFullscreen()}
+        active={!!track && loaded.current === songKey(track)} poolSize={session?.pool.length ?? 0} queueSize={session?.manual.length ?? 0}
+        initialPosition={resumePosition.current} hasPrevious={hasPrevious} added={playlist.alreadyAdded} adding={playlist.adding || playlist.loadingPicker} rating={rating}
+        starred={!!track && starred.has(recordingKey(track))} onStar={()=>{if (track) toggleStar(track);}}
+        onPrevious={previous} onSeek={seconds=>void run("Seeking…",async()=>{await player?.seekToTime(seconds);})}
+        onPlay={()=>{
+          if (!track || !player) return;
+          void run("Updating playback…", async signal=>{
+            if (playing) { await player.pause(); setPlaying(false); }
+            else await play(track, signal);
+          });
+        }}
+        onNext={()=>{
+          if (!player) return;
+          const listen = track && loaded.current === songKey(track) ? skipFeedback(player.currentPlaybackTime,player.currentPlaybackDuration) : "skipped";
+          void run("Choosing the next track…",signal=>advance(listen,signal));
+        }}
+        onAdd={()=>{setMessage(""); playlist.addCurrent();}}
+        onRate={n=>revise({rating:n})} onNote={()=>{setMessage(""); setEditor(true);}} onQueue={()=>{setMessage(""); setQueueOpen(true);}}/>
+      <ConfigurationPanel sources={sources} catalogSetup={catalogSetup} saved={saved}
+        prompt={catalogSetup.enabled ? catalogSetup.direction : prompt} settings={settings}
+        busy={disabled} ready={ready} active={!!session} connected={!!token}
+        onSources={()=>{setMessage(""); setSourcePicker(true);}}
+        onSourceMode={enabled=>setCatalogSetup(previous=>({...previous, enabled}))}
+        onPrompt={value=>{if (catalogSetup.enabled) setCatalogSetup(previous=>({...previous,direction:value})); else setPrompt(value);}}
+        onSetting={(key,value)=>setSettings(previous=>({...previous,[key]:value}))}
+        onBack={()=>setSaved(undefined)} onRestore={restore} onDelete={item=>{setMessage(""); setSessionDialog({mode:"delete", item});}}
+        onNew={start} onRefresh={refresh} onLoad={showSaved}/>
+      <section className="panel management" aria-label="Session management">
+        <div className="mobile-connection">{connection}{destination}</div>
+        <form className="next-request" onSubmit={event=>{
+          event.preventDefault();
+          const current = latest.current;
+          const instructions = requestDraft.trim();
+          if (!current || disabled || !instructions) return;
+          commit({...current, nextRequest:instructions});
+          setMessage("Request queued for the next song.");
+          if (!current.current) void run("Finding a song for your request…", signal=>advance(undefined, signal));
+        }}>
+          <div className="request-header">
+            <label className="micro" htmlFor="next-request"><Icon name="music" size={14}/>Next-song request</label>
+            {session?.nextRequest && <button type="button" className="quiet" aria-label="Clear next-song request"
+              title={session.nextRequest} disabled={disabled} onClick={()=>{
+                commit({...session, nextRequest:undefined});
+                setRequestDraft("");
+                setMessage("Next-song request cleared.");
+              }}>Clear request</button>}
+          </div>
+          <div className="request-fields">
+            <input id="next-request" type="text" maxLength={300} placeholder="Try a mellow song with piano"
+              value={requestDraft} onChange={event=>setRequestDraft(event.target.value)} disabled={!session || disabled}/>
+            <button aria-label="Request next song" disabled={!session || disabled || !requestDraft.trim()}>Request</button>
+          </div>
+        </form>
+      </section>
+    </Workspace>
+    {sessionDialog && <SessionDialog mode={sessionDialog.mode}
+      title={sessionDialog.mode === "delete" ? sessionDialog.item.title : title ?? session?.prompt ?? ""}
+      busy={!!busy} message={busy || message} onClose={()=>{setSessionDialog(undefined); setMessage("");}}
+      onSubmit={name=>{
+        if (sessionDialog.mode === "delete") remove(sessionDialog.item.id);
+        else if (sessionDialog.mode === "rename") rename(name);
+        else save(name);
+      }}/>}
+    {sourcePicker && <SourcePicker sources={sources} scope={scope} categories={categories} term={term} results={results}
+      busy={!!busy} connected={!!token} message={busy || message} onClose={()=>setSourcePicker(false)} onSources={setSources}
+      onScope={value=>{setScope(value); setResults([]);}} onCategories={value=>{setCategories(value); setResults([]);}}
+      onTerm={value=>{setTerm(value); setResults([]);}} onSearch={()=>{
+        if (!token || !categories.length || !term.trim()) return;
+        void run("Searching…", async signal=>{
+          const matches = await searchSources(categories,term.trim(),scope==="catalog",token,signal);
           signal.throwIfAborted();
-          setResults(matches); if (!matches.length) setMessage("No sources matched that search.");
+          setResults(matches);
+          if (!matches.length) setMessage("No sources matched that search.");
         });
-      }}>
-        <label className="field">Source name<input type="search" value={term} disabled={disabled} onChange={e => {setTerm(e.target.value); setResults([]);}} /></label>
-        <button className="secondary" disabled={disabled || !categories.length || !term.trim()}>Search</button>
-      </form>
-      <ul className="scroll-list" aria-label="Source search results">{results.map(item => <li key={key(item)}><label>
-        <input type="checkbox" checked={sources.some(source => key(source) === key(item))} disabled={disabled} onChange={e => {
-          const checked = e.target.checked;
-          setSources(previous => checked ? [...previous, item] : previous.filter(source => key(source) !== key(item)));
-        }} />
-        <span>{item.attributes.name}<small>{[sourceLabels[item.type.replace(/^library-/, "") as SourceCategory],
-          item.attributes.artistName, item.type.startsWith("library-") ? "My library" : "Catalog"].filter(Boolean).join(" · ")}</small></span>
-      </label></li>)}</ul>
-      {!!sources.length && <><h3>Selected sources</h3><div className="chips">{sources.map(item =>
-        <button className="secondary" key={key(item)} disabled={disabled} aria-label={"Remove " + item.attributes.name} onClick={() => setSources(sources.filter(source => key(source) !== key(item)))}>{item.attributes.name} ×</button>)}</div></>}
-      </div>
-      <label className="field pool-direction">What do you want to hear?<textarea value={prompt} maxLength={1000} rows={3} placeholder="Warm acoustic songs for a quiet evening, without heavy drums" onChange={e => setPrompt(e.target.value)} /></label>
-      <div className="song-navigation"><button disabled={disabled || !sources.length || !prompt.trim()} onClick={start}>Start listening</button>
-        <button className="secondary" disabled={disabled} onClick={showSaved}>Saved sessions</button></div>
-      {saved && <ul className="scroll-list" aria-label="Saved sessions">
-        {saved.map(item => <li key={item.id}><button className="secondary queue-result" disabled={disabled} onClick={() => restore(item.id)}>
-          {item.title}<small>{new Date(item.savedAt).toLocaleString()}</small>
-        </button></li>)}
-        {!saved.length && <li>No saved sessions yet.</li>}
-      </ul>}
-    </section> : <section className="panel found-song" aria-label="Playback">
-      <p className="eyebrow">{session.pool.length} songs in pool</p>
-      <div className="track-title">
-        <h1 ref={heading} tabIndex={-1}>{session.current?.attributes.name ?? "Pool complete"}</h1>
-        {session.current && <p>{session.current.attributes.artistName}</p>}
-      </div>
-      {artwork?.startsWith("https://") && <img key={artwork} className="track-art" src={artwork} width={240} height={240}
-        alt="" onError={event => { event.currentTarget.hidden = true; }} />}
-      {track && <SeekBar key={"seek:" + songKey(track)} player={player} active={loaded.current === songKey(track)} initialPosition={resumePosition.current} disabled={disabled}
-        onSeek={seconds => void run("Seeking…", async () => { await player.seekToTime(seconds); })} />}
-      <div className="playback-controls">
-        <button className="secondary icon-button" aria-label="Previous track" title="Previous track"
-          disabled={disabled || !hasPrevious} onClick={previous}><span aria-hidden="true">⏮︎</span></button>
-        <button className="icon-button" aria-label={playing ? "Pause" : "Play"} title={playing ? "Pause" : "Play"}
-          disabled={disabled || !track} onClick={() => {
-            if (!track) return;
-            void run("Updating playback…", async signal => {
-              if (playing) { await player.pause(); setPlaying(false); }
-              else await play(track, signal);
-            });
-          }}><span aria-hidden="true">{playing ? "❚❚" : "▶"}</span></button>
-        <button className="secondary icon-button" aria-label="Skip" title="Skip" disabled={disabled || !track} onClick={() => {
-          if (!track) return;
-          const listen = loaded.current === songKey(track)
-            ? skipFeedback(player.currentPlaybackTime, player.currentPlaybackDuration) : "skipped";
-          void run("Choosing the next track…", signal => advance(listen, signal));
-        }}><span aria-hidden="true">⏭︎</span></button>
-      </div>
-      <div className="playback-controls track-actions">
-        <button className="secondary icon-button" aria-label="Mystery tracks" title="Mystery tracks"
-          aria-pressed={!!session.mystery} disabled={disabled} onClick={toggleMystery}><span aria-hidden="true">?</span></button>
-        <button className="secondary icon-button" aria-label="Queue songs" title="Queue songs" disabled={disabled}
-          onClick={() => { setMessage(""); setQueueOpen(true); }}><span aria-hidden="true">≡</span></button>
-        <button className="secondary icon-button" aria-label={alreadyAdded ? "Already in playlist" : "Add to playlist"}
-          title={alreadyAdded ? "Already in " + output?.name : output ? "Add to " + output.name : "Add to playlist"}
-          disabled={disabled || !track || alreadyAdded} onClick={() => {
-            if (!track) return;
-            if (output) addTrack(track, output);
-            else chooseOutput(track);
-          }}><span aria-hidden="true">{alreadyAdded ? "✓" : "+"}</span></button>
-      </div>
-      {track && <div className="rating" role="group" aria-label="Song rating">{Array.from({length:10}, (_,i) => i + 1).map(n =>
-        <button className="secondary" key={n} disabled={disabled} aria-label={"Rate " + n + " out of 10"} aria-pressed={rating === n} onClick={() => revise(session.prompt, {rating:n})}>{n}</button>)}</div>}
-      <div className="drawer-keys">
-        {track && rating !== undefined && <button className="secondary" disabled={disabled} onClick={() => {
-          setMessage(""); setEditor("note");
-        }}>Rating note</button>}
-        <button className="secondary" disabled={disabled} onClick={() => { setMessage(""); setEditor("direction"); }}>Listening direction</button>
-      </div>
-      {editor && <WritingDrawer title={editor === "note" ? "Rating note" : "Listening direction"} label={editor === "note" ? "Why did you give this rating?" : "What do you want to hear?"}
-        initial={editor === "note" ? feedback?.note ?? "" : session.prompt} busy={!!busy} message={busy || message}
-        submitLabel={editor === "note" ? "Submit feedback" : "Update direction"} limit={editor === "note" ? 500 : 1000}
-        onClose={() => setEditor(undefined)} onSubmit={text => editor === "note" ? revise(session.prompt, {note:text}) : revise(text)} />}
-    </section>}
-    <div role="status" className="notice">{busy || message}</div>
+      }}/>}
+    {editor && <WritingDrawer title="Rating note" label="Why did you give this rating?" initial={feedback?.note ?? ""}
+      busy={!!busy} message={busy || message} submitLabel="Submit feedback" limit={500}
+      onClose={()=>setEditor(false)} onSubmit={note=>revise({note})}/>}
     {outputPicker && <OutputDialog playlists={outputPicker.playlists} current={output?.id} addTrack={!!outputPicker.track}
-      onSave={setDefault} onClose={() => setOutputPicker(undefined)} />}
+      onSave={playlist.setDefault} onClose={playlist.closePicker} />}
     {session && queueOpen && <QueueDialog queue={session.manual} current={track} busy={!!busy} message={busy || message}
       onSearch={(query, catalog, update) => void run("Searching songs…", async signal => {
         const matches = await searchSources(["songs"], query, catalog, token, signal);
@@ -433,9 +517,5 @@ export default function Curator({player, token, onAuthorizationError}: {player: 
         setQueueOpen(false);
         if (!session.current && session.manual.length) void run("Playing queued track…", signal => advance(undefined, signal));
       }} />}
-    {session && <div className="session-actions">
-      <button className="secondary" disabled={disabled} onClick={newSession}>Start a new session</button>
-      <button className="secondary" disabled={disabled} onClick={save}>Save session</button>
-    </div>}
   </div>;
 }

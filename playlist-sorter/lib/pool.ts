@@ -54,19 +54,27 @@ export async function storefront(token: string, signal?: AbortSignal) {
   return id as string;
 }
 
+async function search(endpoint: string, types: string[], term: string, token: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ types:types.join(","), term, limit:"25" });
+  const result = await request(endpoint + "?" + query, token, signal);
+  return types.flatMap(type => (result.results?.[type]?.data ?? []) as Resource[]);
+}
+
 export async function searchSources(categories: SourceCategory[], term: string, catalog: boolean, token: string, signal: AbortSignal) {
   const types = categories.map(category => catalog ? category : "library-" + category);
   const path = catalog ? "/v1/catalog/" + await storefront(token, signal) + "/search" : "/v1/me/library/search";
-  async function search(endpoint: string, resourceTypes: string[]) {
-    const query = new URLSearchParams({ types: resourceTypes.join(","), term, limit: "25" });
-    const result = await request(endpoint + "?" + query, token, signal);
-    return resourceTypes.flatMap(type => (result.results?.[type]?.data ?? []) as Resource[]);
-  }
   const [matches, libraryPlaylists] = await Promise.all([
-    search(path, types),
-    catalog && categories.includes("playlists") ? search("/v1/me/library/search", ["library-playlists"]) : []
+    search(path, types, term, token, signal),
+    catalog && categories.includes("playlists") ? search("/v1/me/library/search", ["library-playlists"], term, token, signal) : []
   ]);
   return [...libraryPlaylists, ...matches];
+}
+
+export async function searchCatalogSongs(terms: string[], token: string, signal: AbortSignal) {
+  const store = await storefront(token, signal);
+  const endpoint = "/v1/catalog/" + store + "/search";
+  const results = await Promise.all(terms.map(term => search(endpoint, ["songs"], term, token, signal)));
+  return uniqueSongs(onlySongs(results.flat() as Song[]).filter(song => song.type === "songs"));
 }
 
 export const songKey = (song: Song) => song.type === "songs" ? song.id : song.attributes.playParams?.catalogId || "library:" + song.id;
@@ -138,14 +146,11 @@ export async function outputPlaylists(token: string, signal: AbortSignal) {
 const outputTracksPath = (playlistId: string) =>
   "/v1/me/library/playlists/" + encodeURIComponent(playlistId) + "/tracks";
 
-export async function outputContains(song: Song, playlistId: string, token: string, signal: AbortSignal) {
-  const tracks = await allPages<Song>(outputTracksPath(playlistId), token, signal);
-  return onlySongs(tracks).some(track => (track.type === song.type && track.id === song.id) || songKey(track) === songKey(song));
+export async function outputTracks(playlistId: string, token: string, signal: AbortSignal) {
+  return onlySongs(await allPages<Song>(outputTracksPath(playlistId) + "?limit=100", token, signal));
 }
 
-export async function addToOutput(song: Song, playlistId: string, token: string, signal: AbortSignal) {
-  if (await outputContains(song, playlistId, token, signal)) return false;
-
+export async function appendOutputTrack(song: Song, playlistId: string, token: string, signal: AbortSignal) {
   const headers = await authHeaders(token);
   const response = await fetch("https://api.music.apple.com" + outputTracksPath(playlistId), {
     method: "POST", headers: {...headers, "Content-Type": "application/json"},
@@ -154,5 +159,4 @@ export async function addToOutput(song: Song, playlistId: string, token: string,
   }).catch(() => { throw Error("The add could not be confirmed. Check the playlist before retrying."); });
   if (response.status >= 500) throw Error("The add could not be confirmed. Check the playlist before retrying.");
   if (!response.ok) throw new AppleError(response.status, "adding this track");
-  return true;
 }
