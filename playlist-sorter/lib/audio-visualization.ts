@@ -47,13 +47,12 @@ export function fromAnalyser(analyser: AnalyserNode): AudioVisualizationSource {
 }
 
 // Ambient motion for players that only expose playback state.
-export function playbackMotion(seconds: number, frame: AudioFrame, bpm?: number) {
-  const phase = bpm ? seconds * bpm / 60 * 2 * Math.PI : seconds * 2.2;
-  const pulse = bpm ? ((1 + Math.cos(phase)) / 2) ** 2 : 0;
-  frame.level = bpm ? 0.12 + 0.88 * pulse : 0.32 + 0.13 * Math.sin(phase) + 0.07 * Math.sin(phase * 1.7);
+export function playbackMotion(seconds: number, frame: AudioFrame) {
+  const phase = seconds * 2.2;
+  frame.level = 0.32 + 0.13 * Math.sin(phase) + 0.07 * Math.sin(phase * 1.7);
   for (let index = 0; index < frame.bands.length; index++) {
     const angle = index * Math.PI * 2 / frame.bands.length;
-    frame.bands[index] = 0.35 * pulse + 0.29 + 0.17 * Math.sin(angle * 3 - phase) + 0.12 * Math.sin(angle * 7 + phase * 1.4);
+    frame.bands[index] = 0.29 + 0.17 * Math.sin(angle * 3 - phase) + 0.12 * Math.sin(angle * 7 + phase * 1.4);
   }
   for (let index = 0; index < frame.waveform.length; index++) {
     const angle = index * Math.PI * 2 / frame.waveform.length;

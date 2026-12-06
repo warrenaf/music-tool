@@ -14,12 +14,6 @@ In **Session setup**, use **Refresh session** to apply source and direction edit
 
 The model downloads on first use and is cached in `.next/cache/curator`. Prompts and listening feedback are processed by your local server. Mystery track discovery sends search terms to Apple Music. Saved sessions include their queue and feedback.
 
-## Tempo-driven discs
-
-Tempo data provided by [GetSongBPM](https://getsongbpm.com/).
-
-Set `GETSONGBPM_API_KEY` in `.env.local` and restart the server to enable tempo lookup. Distillate sends each current track’s title and artist to GetSongBPM. A confident match displays the BPM beside the provider credit and pulses both discs once per beat interval using the playback position. BPM supplies an average tempo, so the pulse can be offset from the recording’s downbeat. Missing or conflicting tempos leave the ambient animation active. [GetSongBPM API and key registration](https://getsongbpm.com/api)
-
 ## Run on Windows
 
 Use Node.js 24 and PowerShell. From the workspace containing your token generator, run:

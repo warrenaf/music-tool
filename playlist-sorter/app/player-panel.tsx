@@ -1,7 +1,6 @@
 import type { Kit, Song } from "../lib/music";
 import { songKey } from "../lib/pool";
 import { Decks, Icon } from "./instruments";
-import { useSongTempo } from "./use-song-tempo";
 import SeekBar from "./seek-bar";
 
 type Props = {
@@ -14,7 +13,6 @@ type Props = {
 
 export default function PlayerPanel(p: Props) {
   const track = p.track?.attributes;
-  const bpm = useSongTempo(p.session ? track?.name : undefined, track?.artistName);
   const artwork = track?.artwork?.url.replace("{w}", "480").replace("{h}", "480");
   const idle = !p.track || p.busy;
   const state = p.playing ? "Playing" : p.track ? "Paused" : "Standby";
@@ -27,7 +25,7 @@ export default function PlayerPanel(p: Props) {
         <Icon name={p.fullscreen ? "exitFullscreen" : "fullscreen"}/>
       </button>
     </div>
-    <Decks bpm={bpm} clock={p.player} playing={p.playing && p.session}/>
+    <Decks playing={p.playing && p.session}/>
     <div className="track-line">
       <div className="art-frame"><Icon name="music" size={23}/>
         {artwork?.startsWith("https://") && <img key={artwork} className="track-art" src={artwork} width={60} height={60} alt="" onError={e=>{e.currentTarget.hidden=true;}}/>}
@@ -42,7 +40,7 @@ export default function PlayerPanel(p: Props) {
       </div>
     </div>
     <SeekBar key={p.track ? songKey(p.track) : "empty"} player={p.player} active={p.active} initialPosition={p.initialPosition} disabled={idle} onSeek={p.onSeek}/>
-    <div className="transport"><div className="pool-count"><span>{p.poolSize} songs in pool</span><a className="tempo-credit" href="https://getsongbpm.com/" target="_blank" rel="noreferrer">{bpm ? bpm + " BPM · " : ""}GetSongBPM</a></div>
+    <div className="transport"><span className="pool-count">{p.poolSize} songs in pool</span>
       <div className="transport-keys">
         <button title="Previous track" aria-label="Previous track" disabled={!p.hasPrevious || p.busy} onClick={p.onPrevious}><Icon name="previous"/></button>
         <button className="play-key" title={p.playing ? "Pause" : "Play"} aria-label={p.playing ? "Pause" : "Play"} disabled={idle} onClick={p.onPlay}><Icon name={p.playing ? "pause" : "play"} size={22}/></button>

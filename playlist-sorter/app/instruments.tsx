@@ -57,9 +57,9 @@ function Disc({id}: {id: string}) {
   </div>;
 }
 
-export function Decks({playing, source, bpm, clock}: {playing: boolean; bpm?: number; clock?: {readonly currentPlaybackTime:number} | null; source?: AudioVisualizationSource}) {
+export function Decks({playing, source}: {playing: boolean; source?: AudioVisualizationSource}) {
   const display = useRef<HTMLDivElement>(null);
-  useDiscVisualization(display, playing, source, bpm, clock);
+  useDiscVisualization(display, playing, source);
   return <div ref={display} className="deck-display" aria-hidden="true">
     <Disc id="left"/>
     <div className="bridge" aria-hidden="true"><i/><i/><i/><i/><i/><i/><i/></div>

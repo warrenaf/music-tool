@@ -31,7 +31,7 @@ function paint(discs: SVGGElement[], frame: AudioFrame, strength: number) {
   }
 }
 
-export function useDiscVisualization(display: RefObject<HTMLDivElement | null>, playing: boolean, source?: AudioVisualizationSource, bpm?: number, clock?: {readonly currentPlaybackTime:number} | null) {
+export function useDiscVisualization(display: RefObject<HTMLDivElement | null>, playing: boolean, source?: AudioVisualizationSource) {
   const animation = useRef<{phase:number; strength:number; frame:AudioFrame} | null>(null);
 
   useEffect(() => {
@@ -63,11 +63,7 @@ export function useDiscVisualization(display: RefObject<HTMLDivElement | null>, 
         if (playing) {
           state.phase += delta;
           if (source) source.sample(state.frame);
-          else {
-            const position = clock?.currentPlaybackTime;
-            const seconds = bpm && typeof position === "number" && Number.isFinite(position) && position >= 0 ? position : state.phase;
-            playbackMotion(seconds, state.frame, bpm);
-          }
+          else playbackMotion(state.phase, state.frame);
         }
         const eased = state.strength ** 2 * (3 - 2 * state.strength);
         paint(discs, state.frame, eased);
@@ -88,7 +84,7 @@ export function useDiscVisualization(display: RefObject<HTMLDivElement | null>, 
       motion.removeEventListener("change", schedule);
       document.removeEventListener("visibilitychange", schedule);
     };
-  }, [display, playing, source, bpm, clock]);
+  }, [display, playing, source]);
 }
 
 export function DiscSignal() {

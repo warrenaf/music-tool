@@ -100,7 +100,6 @@ h2 {font-size:clamp(16px,1.22vw,20px);letter-spacing:-.035em}
 .transport-keys .play-key {width:clamp(41px,5.8vh,56px);min-height:0;aspect-ratio:1;border:1px solid #91d2f3;background:#abe3ff;color:#102a3d;border-radius:50%;box-shadow:0 0 16px var(--glow)}
 .transport-keys .play-key:disabled {background:#5a8ba9;border-color:#729fba;color:#102a3d}
 .transport-keys .play-key:hover:not(:disabled) {background:#c9efff}
-.tempo-credit {display:block;width:fit-content;color:inherit;text-underline-offset:2px;margin-top:3px}
 .pool-count {color:var(--dim);font:10px var(--mono)}
 .queue-key,.quiet {min-height:28px;padding:3px 0;border-color:transparent;background:transparent;font-size:12px;font-weight:500}
 .queue-key {justify-self:end}
