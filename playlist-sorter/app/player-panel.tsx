@@ -2,6 +2,7 @@ import type { Kit, Song } from "../lib/music";
 import { songKey } from "../lib/pool";
 import { Decks, Icon } from "./instruments";
 import SeekBar from "./seek-bar";
+import SongArtwork from "./song-artwork";
 
 type Props = {
   player: Kit | null; track?: Song; active: boolean; playing: boolean; session: boolean; poolSize: number; busy: boolean;
@@ -13,7 +14,6 @@ type Props = {
 
 export default function PlayerPanel(p: Props) {
   const track = p.track?.attributes;
-  const artwork = track?.artwork?.url.replace("{w}", "480").replace("{h}", "480");
   const idle = !p.track || p.busy;
   const state = p.playing ? "Playing" : p.track ? "Paused" : "Standby";
   const playlistLabel = p.added ? "Already in playlist" : p.adding ? "Adding…" : "Add to playlist";
@@ -27,9 +27,7 @@ export default function PlayerPanel(p: Props) {
     </div>
     <Decks playing={p.playing && p.session}/>
     <div className="track-line">
-      <div className="art-frame"><Icon name="music" size={23}/>
-        {artwork?.startsWith("https://") && <img key={artwork} className="track-art" src={artwork} width={60} height={60} alt="" onError={e=>{e.currentTarget.hidden=true;}}/>}
-      </div>
+      <SongArtwork url={track?.artwork?.url} name={track?.name} artist={track?.artistName}/>
       <div className="track-copy"><span className="micro">Now playing</span><h3 title={track?.name}>{track?.name ?? (p.session ? "Pool complete" : "No track loaded")}</h3><p>{track ? [track.artistName, track.albumName].filter(Boolean).join(" · ") : <span className="artist-placeholder" aria-hidden="true"/>}</p></div>
       <div className="track-actions">
         <button className="star-track" title="Star track" aria-label="Star track" aria-pressed={p.starred} disabled={idle} onClick={p.onStar}><Icon name="star" size={17}/></button>
@@ -48,9 +46,9 @@ export default function PlayerPanel(p: Props) {
       </div>
       <button className="queue-key" aria-label="Queue songs" disabled={!p.session || p.busy} onClick={p.onQueue}><Icon name="queue" size={16}/><span>Queue{p.queueSize ? ' · '+p.queueSize : ''}</span></button>
     </div>
-    <div className="rating-block"><div className="row"><span className="micro"><Icon name="star" size={14}/>Song rating</span>
+    <div className="rating-block"><div className="row"><span className="micro"><Icon name="star" size={14}/>Song Accuracy</span>
       <button className="quiet" disabled={idle || p.rating === undefined} onClick={p.onNote}><Icon name="note" size={14}/>Rating note</button></div>
-      <div className="rating" role="group" aria-label="Song rating">{Array.from({length:10},(_,i)=>i+1).map(n=>
+      <div className="rating" role="group" aria-label="Song Accuracy">{Array.from({length:10},(_,i)=>i+1).map(n=>
         <button key={n} disabled={idle} aria-label={'Rate '+n+' out of 10'} aria-pressed={p.rating===n} onClick={()=>p.onRate(n)}>{n}</button>)}</div>
     </div>
   </section>;

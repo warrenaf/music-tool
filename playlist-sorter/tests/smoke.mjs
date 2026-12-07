@@ -205,12 +205,17 @@ try {
   assert.equal(await page.getByRole("navigation", {name:"Dashboard panels"}).isVisible(), true);
   await page.locator(".workspace").evaluate(element => { delete element.requestFullscreen; });
 
-  for (const viewport of [{width:1440, height:900}, {width:1366, height:768}, {width:1280, height:720}, {width:390, height:844}]) {
+  for (const viewport of [{width:3440, height:1440}, {width:2560, height:1440}, {width:1920, height:1080}, {width:1440, height:900}, {width:1366, height:768}, {width:1280, height:720}, {width:390, height:844}]) {
     await page.setViewportSize(viewport);
     const wordmark = await page.locator(".footer-brand").boundingBox();
     assert.ok(Math.abs(wordmark.x + wordmark.width / 2 - viewport.width / 2) <= 1);
     assert.ok(wordmark.y > viewport.height - 65);
     assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (viewport.width >= 1920) {
+      const fontSize = await page.locator(".config-actions button").first().evaluate(button => parseFloat(getComputedStyle(button).fontSize));
+      assert.ok(fontSize > 12 && fontSize < 15);
+    }
     assert.ok(await playback.evaluate(panel => panel.scrollHeight <= panel.clientHeight + 1));
     if (viewport.width >= 1000) {
       assert.ok(await config.evaluate(panel => panel.scrollHeight <= panel.clientHeight + 1));
@@ -283,6 +288,19 @@ try {
   assert.deepEqual(await page.evaluate(() => [window.queuedSong, window.playhead]), beforeRefresh);
   assert.equal(await button("Rate 9 out of 10").getAttribute("aria-pressed"), "true");
   await page.waitForFunction(() => document.querySelector(".track-art")?.naturalWidth > 0);
+  await page.getByRole("group", {name:"Song Accuracy", exact:true}).waitFor();
+  const artwork = page.getByRole("button", {name:/^View artwork for/});
+  await artwork.click();
+  const preview = page.getByRole("dialog", {name:/^Artwork for/});
+  await preview.waitFor();
+  assert.match(await preview.locator("img").getAttribute("src"), /\/1200x1200\.gif$/);
+  await preview.getByRole("button", {name:"Close artwork"}).click();
+  await preview.waitFor({state:"hidden"});
+  assert.ok(await artwork.evaluate(button => button === document.activeElement));
+  await artwork.press("Enter");
+  await preview.waitFor();
+  await preview.press("Escape");
+  await preview.waitFor({state:"hidden"});
   await button("Add to playlist").click();
   await page.getByRole("dialog", {name:"Set output"}).waitFor();
   await page.getByLabel("Default playlist").selectOption("Favorites");
