@@ -12,6 +12,8 @@
     "native:dev": "vite",
     "native:build": "vite build",
     "inference:prepare": "node scripts/prepare-inference.mjs",
+    "predev": "npm run inference:prepare",
+    "prenative:dev": "npm run inference:prepare",
     "prebuild": "npm run inference:prepare",
     "prenative:build": "npm run inference:prepare"
   },

@@ -24,6 +24,8 @@ await reference.dispose();
 const server = await createServer({configFile:"vite.config.ts", server:{port:1421, strictPort:true}, logLevel:"error"});
 await server.listen();
 const origin = "http://127.0.0.1:1421";
+// URL paths include the slash before a Windows drive and escape spaces in the checkout path.
+const embeddingsUrl = "/@fs" + new URL("../lib/embeddings.ts", import.meta.url).pathname;
 const browser = await chromium.launch({channel:process.platform === "darwin" ? "chrome" : "msedge"});
 const maxDifference = (a, b) => Math.max(...a.flatMap((row, i) => row.map((value, j) => Math.abs(value - b[i][j]))));
 try {
@@ -40,8 +42,8 @@ try {
   const page = await context.newPage();
   if (process.env.DEBUG) page.on("console", message => console.log("[page]", message.text()));
   await page.goto(origin);
-  const result = await page.evaluate(async ({texts, root}) => {
-    const {embedTexts, onModelLoading} = await import("/@fs" + root + "/lib/embeddings.ts");
+  const result = await page.evaluate(async ({texts, embeddingsUrl}) => {
+    const {embedTexts, onModelLoading} = await import(embeddingsUrl);
     const signal = () => new AbortController().signal;
     let loading = 0;
     onModelLoading(() => loading++);
@@ -68,7 +70,7 @@ try {
     const [one, two, three] = await Promise.all([texts[2], texts[0], texts[1]].map(text => embedTexts([text], signal())));
     return {failure, loading, vectors, repeated, cold, warm, batchMs, batchCount:batchVectors.length, ticks,
       cancelled:await cancelled, preAborted, parallel:[one[0], two[0], three[0]]};
-  }, {texts, root:process.cwd()});
+  }, {texts, embeddingsUrl});
 
   if (!process.env.NOFAIL) assert.match(result.failure, /could not load/);
   assert.ok(result.loading >= 1, "loading status reported");
@@ -88,12 +90,12 @@ try {
   // Website cache: a new worker loads the model from the Cache API with model downloads blocked.
   await context.route("**/inference/models/**", route => route.abort());
   await page.reload();
-  const cachedStart = await page.evaluate(async root => {
-    const {embedTexts} = await import("/@fs" + root + "/lib/embeddings.ts");
+  const cachedStart = await page.evaluate(async embeddingsUrl => {
+    const {embedTexts} = await import(embeddingsUrl);
     const start = performance.now();
     await embedTexts(["reload from cache"], new AbortController().signal);
     return performance.now() - start;
-  }, process.cwd());
+  }, embeddingsUrl);
   assert.deepEqual(external, [], "no requests outside the app origin");
   console.log(JSON.stringify({coldMs:Math.round(result.cold), warmCachedMs:+result.warm.toFixed(2),
     batch80Ms:Math.round(result.batchMs), cachedReloadMs:Math.round(cachedStart), uiTicks:result.ticks, maximumDifference:difference}));
