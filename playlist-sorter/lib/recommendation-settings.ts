@@ -1,12 +1,14 @@
 export type RecommendationSettings = {
-  variability: number;
+  artistVariability: number;
+  genreVariability: number;
   energy: number;
   outside: number;
   replay: number;
 };
 
 export const defaultSettings: RecommendationSettings = {
-  variability: 0.5,
+  artistVariability: 0.5,
+  genreVariability: 0.5,
   energy: 0.5,
   outside: 0,
   replay: 0,

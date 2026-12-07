@@ -1,77 +1,8 @@
-"use client";
-
-import Script from "next/script";
-import { useEffect, useRef, useState } from "react";
-import { prepare } from "../lib/music";
-import { MusicConnection } from "./console";
-import Curator from "./curator";
-
+import Dashboard from "./dashboard";
+import { BackendLogin } from "./backend-login";
+import { accessCodeRequired } from "../lib/backend-access";
+export const dynamic = "force-dynamic";
 export default function Home() {
-  const kit = useRef<Awaited<ReturnType<typeof prepare>> | null>(null);
-  const connecting = useRef(false);
-  const [token, setToken] = useState("");
-  const [ready, setReady] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
-  const [setupError, setSetupError] = useState(false);
-  const connected = !!token;
-  const [connectionEpoch, setConnectionEpoch] = useState(0);
-
-  useEffect(() => {
-    let active = true;
-    async function setup() {
-      try {
-        const instance = await prepare();
-        if (active) {
-          kit.current = instance;
-          setReady(true); setSetupError(false); setNotice("");
-        }
-      } catch (error) {
-        if (active) {
-          setSetupError(true);
-          setNotice(error instanceof Error && /^(Check the three|Open this app|Use localhost)/.test(error.message)
-            ? error.message : "Could not prepare Apple Music. Check your connection and MusicKit settings, then reload.");
-        }
-      }
-    }
-    document.addEventListener("musickitloaded", setup);
-    if (window.MusicKit) void setup();
-    return () => { active = false; document.removeEventListener("musickitloaded", setup); };
-  }, []);
-
-  async function connect() {
-    if (!kit.current || connecting.current) return;
-    connecting.current = true;
-    setBusy(true);
-    setNotice("");
-    try {
-      // Keep authorize directly in the tap handler's call stack for Safari.
-      const userToken = await kit.current.authorize();
-      if (!userToken) throw Error();
-      setToken(userToken);
-    } catch {
-      setNotice("Sign-in did not finish. If you closed or cancelled it, tap Connect again. Allow the Apple sign-in window to open.");
-    } finally {
-      connecting.current = false;
-      setBusy(false);
-    }
-  }
-
-  async function disconnect() {
-    setBusy(true);
-    setToken("");
-    setConnectionEpoch(previous => previous + 1);
-    setNotice("Apple Music authorization expired or access was denied. Connect again with your subscriber account. If this persists, reload and check your MusicKit settings.");
-    try { await kit.current?.unauthorize(); }
-    catch { /* Reconnect on the next user gesture. */ }
-    finally { setBusy(false); }
-  }
-
-  return <main>
-    <Script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" strategy="afterInteractive"
-      onError={() => { setSetupError(true); setNotice("MusicKit could not load. Check your internet connection, then reload."); }} />
-    <Curator key={connectionEpoch} player={kit.current} token={token} onAuthorizationError={disconnect} connectionNotice={notice}
-      connection={<MusicConnection connected={connected} ready={ready} busy={busy} retry={setupError}
-        connect={setupError ? () => location.reload() : connect}/>}/>
-  </main>;
+  // The access-code screen only appears for a private deployment that sets DISTILLATE_ACCESS_CODE.
+  return process.env.DISTILLATE_WEB_ORIGIN && accessCodeRequired() ? <BackendLogin><Dashboard/></BackendLogin> : <Dashboard/>;
 }

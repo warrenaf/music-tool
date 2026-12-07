@@ -7,19 +7,28 @@
     "build": "next build",
     "start": "next start --hostname 127.0.0.1",
     "check": "next typegen && tsc --noEmit",
-    "test": "node tests/smoke.mjs"
+    "test": "node tests/smoke.mjs && node tests/token-service.mjs",
+    "tauri": "tauri",
+    "native:dev": "vite",
+    "native:build": "vite build",
+    "inference:prepare": "node scripts/prepare-inference.mjs",
+    "prebuild": "npm run inference:prepare",
+    "prenative:build": "npm run inference:prepare"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
+    "@tauri-apps/api": "^2.13.0",
     "next": "16.4.6",
     "react": "19.2.4",
     "react-dom": "19.2.4"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
     "@types/node": "20.19.39",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "playwright-core": "^1.65.2",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "vite": "^7.3.8"
   }
 }

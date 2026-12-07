@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
-export default function WritingDrawer({title, label, initial, busy, message, submitLabel, limit, onClose, onSubmit}: {
+export default function WritingDrawer({title, label, initial, busy, message, submitLabel, limit, extraAction, onClose, onSubmit}: {
   title: string; label: string; initial: string; busy: boolean; message: string; submitLabel: string; limit: number;
+  extraAction?: ReactNode;
   onClose: () => void; onSubmit: (text: string) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -23,8 +24,11 @@ export default function WritingDrawer({title, label, initial, busy, message, sub
     }}>
       <label className="field">{label}<textarea autoFocus name="text" required maxLength={limit} defaultValue={initial} disabled={busy} /></label>
       <div role="status" className="notice">{message}</div>
-      <div className="song-navigation"><button type="button" className="secondary" disabled={busy} onClick={onClose}>Close</button>
-        <button disabled={busy}>{submitLabel}</button></div>
+      <div className="song-navigation">
+        {extraAction}
+        <button type="button" className="secondary" disabled={busy} onClick={onClose}>Close</button>
+        <button disabled={busy}>{submitLabel}</button>
+      </div>
     </form>
   </dialog>;
 }

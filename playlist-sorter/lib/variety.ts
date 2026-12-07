@@ -49,12 +49,14 @@ export function mixVibes(prompt: string, songs: Song[]) {
 
 export function repeatRules(prompt: string) {
   const text = normalize(prompt);
-  const artist = /\b(?:same artist (?:in a row|back to back)|consecutive songs by the same artist)\b/.test(text)
-    && /\b(?:allow|repeat|play)\b/.test(text) && !/\b(?:not|avoid|no|never|dont|don t|without)\b/.test(text);
+  const artistRepeat = /\b(?:same artist(?: or genre)? (?:twice in a row|in a row|back to back)|consecutive songs by the same artist)\b/.test(text);
+  const prohibitRepeats = /\b(?:not|avoid|no|never|dont|don t|without)\b/.test(text);
+  const artist = artistRepeat && /\b(?:allow|repeat|play)\b/.test(text) && !prohibitRepeats;
+  const avoidArtist = artistRepeat && prohibitRepeats;
   const direction = normalize(prompt.replace(/\([^()]*\)/g, " "));
   const onlyArtist = direction.match(/\b(?:only|just) (?:play |want |hear )?(?:songs|tracks|music) (?:by|from) (.+)$/)?.[1]
     ?? direction.match(/\b(?:songs|tracks|music) by ([\p{L}\p{N} ]+)$/u)?.[1]
     ?? direction.match(/\b(?:only|just) (?:play |want |hear )?(.+) (?:songs|tracks|music)$/)?.[1];
   const genre = /\b(?:genre twice in a row|different genres|rotate genres|alternate genres|switch genres|back to back genres|same genre back to back)\b/.test(text);
-  return {artist, onlyArtist, genre};
+  return {artist, avoidArtist, onlyArtist, genre};
 }

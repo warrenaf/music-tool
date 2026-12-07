@@ -5,3 +5,7 @@ node_modules/
 !.env.example
 *.p8
 *.pem
+
+dist-native/
+src-tauri/plugins/*/.tauri/
+public/inference/

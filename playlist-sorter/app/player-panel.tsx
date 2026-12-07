@@ -1,13 +1,13 @@
-import type { Kit, Song } from "../lib/music";
+import type { MusicPlayer, Song } from "../lib/music";
 import { songKey } from "../lib/pool";
 import { Decks, Icon } from "./instruments";
 import SeekBar from "./seek-bar";
 
 type Props = {
-  player: Kit | null; track?: Song; active: boolean; playing: boolean; session: boolean; poolSize: number; busy: boolean;
+  player: MusicPlayer | null; track?: Song; active: boolean; playing: boolean; session: boolean; poolSize: number; busy: boolean;
   initialPosition: number; hasPrevious: boolean; added: boolean; adding: boolean; starred: boolean; onStar: () => void; rating?: number; queueSize: number;
   onSeek: (s: number) => void; onPrevious: () => void; onPlay: () => void; onNext: () => void;
-  onAdd: () => void; onRate: (n: number) => void; onNote: () => void; onQueue: () => void;
+  onAdd: () => void; onRate: (n: number) => void; onNote: () => void; onQueue: () => void; onRequest: () => void;
   fullscreen: boolean; onToggleFullscreen: () => void;
 };
 
@@ -46,7 +46,10 @@ export default function PlayerPanel(p: Props) {
         <button className="play-key" title={p.playing ? "Pause" : "Play"} aria-label={p.playing ? "Pause" : "Play"} disabled={idle} onClick={p.onPlay}><Icon name={p.playing ? "pause" : "play"} size={22}/></button>
         <button title="Skip" aria-label="Skip" disabled={!p.session || p.busy} onClick={p.onNext}><Icon name="next"/></button>
       </div>
-      <button className="queue-key" aria-label="Queue songs" disabled={!p.session || p.busy} onClick={p.onQueue}><Icon name="queue" size={16}/><span>Queue{p.queueSize ? ' · '+p.queueSize : ''}</span></button>
+      <div className="queue-actions">
+        <button className="queue-key" aria-label="Queue songs" disabled={!p.session || p.busy} onClick={p.onQueue}><Icon name="queue" size={16}/><span>Queue{p.queueSize ? ' · '+p.queueSize : ''}</span></button>
+        <button className="request-key" aria-haspopup="dialog" disabled={!p.session || p.busy} onClick={p.onRequest}><Icon name="music" size={16}/>Request</button>
+      </div>
     </div>
     <div className="rating-block"><div className="row"><span className="micro"><Icon name="star" size={14}/>Song rating</span>
       <button className="quiet" disabled={idle || p.rating === undefined} onClick={p.onNote}><Icon name="note" size={14}/>Rating note</button></div>

@@ -1,4 +1,8 @@
-import { AppleError, authHeaders, type Song } from "./music";
+import type { MusicAccess } from "./music";
+import { AppleError, type Song } from "./music";
+import { downloadedPool, downloadedSongs, isOffline, searchDownloads, usingDownloads } from "./downloads";
+
+const needsConnection = () => Error("Apple Music playlists need an internet connection.");
 
 export type Resource = {
   id: string;
@@ -7,13 +11,11 @@ export type Resource = {
 };
 export type SourceCategory = "artists" | "playlists" | "albums" | "songs";
 
-export async function request(path: string, token: string, signal?: AbortSignal) {
+export async function request(path: string, access: MusicAccess | null, signal?: AbortSignal) {
   const url = new URL(path, "https://api.music.apple.com");
   if (url.origin !== "https://api.music.apple.com" || !url.pathname.startsWith("/v1/")) throw Error("Unexpected Apple URL.");
-  const response = await fetch(url, {
-    headers: await authHeaders(token), cache: "no-store", redirect: "error",
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000)
-  });
+  if (!access) throw Error("Connect music first.");
+  const response = await access(url, {signal});
   if (!response.ok) {
     const segments = url.pathname.split("/");
     const resource = segments[4];
@@ -31,7 +33,7 @@ export async function request(path: string, token: string, signal?: AbortSignal)
   return response.json();
 }
 
-async function allPages<T>(path: string, token: string, signal?: AbortSignal): Promise<T[]> {
+async function allPages<T>(path: string, access: MusicAccess | null, signal?: AbortSignal): Promise<T[]> {
   const values: T[] = [];
   const visited = new Set<string>();
   let next: string | undefined = path;
@@ -39,7 +41,7 @@ async function allPages<T>(path: string, token: string, signal?: AbortSignal): P
     signal?.throwIfAborted();
     if (visited.has(next)) throw Error("Apple returned a repeated page.");
     visited.add(next);
-    const page = await request(next, token, signal);
+    const page = await request(next, access, signal);
     if (!Array.isArray(page.data)) throw Error("Unexpected Apple response.");
     values.push(...page.data);
     next = page.next;
@@ -47,51 +49,54 @@ async function allPages<T>(path: string, token: string, signal?: AbortSignal): P
   return values;
 }
 
-export async function storefront(token: string, signal?: AbortSignal) {
-  const result = await request("/v1/me/storefront", token, signal);
+export async function storefront(access: MusicAccess | null, signal?: AbortSignal) {
+  const result = await request("/v1/me/storefront", access, signal);
   const id = result.data?.[0]?.id;
   if (!id || !/^[a-z]{2}$/.test(id)) throw Error("Missing Apple Music storefront.");
   return id as string;
 }
 
-async function search(endpoint: string, types: string[], term: string, token: string, signal: AbortSignal) {
+async function search(endpoint: string, types: string[], term: string, access: MusicAccess | null, signal: AbortSignal) {
   const query = new URLSearchParams({ types:types.join(","), term, limit:"25" });
-  const result = await request(endpoint + "?" + query, token, signal);
+  const result = await request(endpoint + "?" + query, access, signal);
   return types.flatMap(type => (result.results?.[type]?.data ?? []) as Resource[]);
 }
 
-export async function searchSources(categories: SourceCategory[], term: string, catalog: boolean, token: string, signal: AbortSignal) {
+export async function searchSources(categories: SourceCategory[], term: string, catalog: boolean, access: MusicAccess | null, signal: AbortSignal) {
+  if (usingDownloads()) return searchDownloads(categories, term, signal);
   const types = categories.map(category => catalog ? category : "library-" + category);
-  const path = catalog ? "/v1/catalog/" + await storefront(token, signal) + "/search" : "/v1/me/library/search";
+  const path = catalog ? "/v1/catalog/" + await storefront(access, signal) + "/search" : "/v1/me/library/search";
   const [matches, libraryPlaylists] = await Promise.all([
-    search(path, types, term, token, signal),
-    catalog && categories.includes("playlists") ? search("/v1/me/library/search", ["library-playlists"], term, token, signal) : []
+    search(path, types, term, access, signal),
+    catalog && categories.includes("playlists") ? search("/v1/me/library/search", ["library-playlists"], term, access, signal) : []
   ]);
   return [...libraryPlaylists, ...matches];
 }
 
-export async function searchCatalogSongs(terms: string[], token: string, signal: AbortSignal) {
-  const store = await storefront(token, signal);
+export async function searchCatalogSongs(terms: string[], access: MusicAccess | null, signal: AbortSignal) {
+  // Offline, every downloaded song is a candidate. Recommendation scoring ranks them against the request.
+  if (usingDownloads()) return downloadedSongs(signal);
+  const store = await storefront(access, signal);
   const endpoint = "/v1/catalog/" + store + "/search";
-  const results = await Promise.all(terms.map(term => search(endpoint, ["songs"], term, token, signal)));
+  const results = await Promise.all(terms.map(term => search(endpoint, ["songs"], term, access, signal)));
   return uniqueSongs(onlySongs(results.flat() as Song[]).filter(song => song.type === "songs"));
 }
 
 export const songKey = (song: Song) => song.type === "songs" ? song.id : song.attributes.playParams?.catalogId || "library:" + song.id;
 const uniqueSongs = (songs: Song[]) => [...new Map(songs.map(song => [songKey(song), song])).values()];
 const onlySongs = (items: Song[]) => items.filter(item => ["songs", "library-songs"].includes(item.type) && item.attributes?.name && item.attributes?.artistName);
-const librarySongs = async (token: string, signal: AbortSignal) =>
-  onlySongs(await allPages<Song>("/v1/me/library/songs?limit=100", token, signal));
+const librarySongs = async (access: MusicAccess | null, signal: AbortSignal) =>
+  onlySongs(await allPages<Song>("/v1/me/library/songs?limit=100", access, signal));
 
 // Limit parallel Apple requests even when multiple artists share the same search.
-function poolReader(token: string, signal: AbortSignal) {
+function poolReader(access: MusicAccess | null, signal: AbortSignal) {
   let active = 0;
   const waiting: (() => void)[] = [];
   return async function read<T>(path: string) {
     if (active < 4) active++;
     else await new Promise<void>(resolve => waiting.push(resolve));
     try {
-      return await allPages<T>(path, token, signal);
+      return await allPages<T>(path, access, signal);
     } finally {
       const next = waiting.shift();
       if (next) next();
@@ -120,14 +125,15 @@ async function resourceTracks(resource: Resource, store: string | undefined, rea
   return onlySongs(await read<Song>(path + "/tracks" + (library ? "" : "?include=artists")));
 }
 
-export async function sessionPool(sources: Resource[], token: string, signal: AbortSignal) {
+export async function sessionPool(sources: Resource[], access: MusicAccess | null, signal: AbortSignal) {
+  if (usingDownloads()) return downloadedPool(sources, signal);
   const needsStore = sources.some(source => !source.type.startsWith("library-") && !source.type.endsWith("songs"));
-  const store = needsStore ? await storefront(token, signal) : undefined;
-  const read = poolReader(token, signal);
+  const store = needsStore ? await storefront(access, signal) : undefined;
+  const read = poolReader(access, signal);
   const libraryArtists = sources.filter(source => source.type === "library-artists");
   const names = new Set(libraryArtists.map(source => source.attributes.name.toLowerCase()));
   const groups = await Promise.all([
-    names.size ? librarySongs(token, signal).then(songs => songs.filter(song => names.has(song.attributes.artistName.toLowerCase()))) : [],
+    names.size ? librarySongs(access, signal).then(songs => songs.filter(song => names.has(song.attributes.artistName.toLowerCase()))) : [],
     ...sources.filter(source => source.type !== "library-artists").map(source =>
       source.type.endsWith("songs") ? [source as Song] : resourceTracks(source, store, read))
   ]);
@@ -138,22 +144,25 @@ export function recordingKey(song: Song) {
   return [song.attributes.artistName, song.attributes.name].map(value => value.normalize("NFKC").toLowerCase().trim()).join("\n");
 }
 
-export async function outputPlaylists(token: string, signal: AbortSignal) {
-  const playlists = await allPages<Resource>("/v1/me/library/playlists?limit=100", token, signal);
+export async function outputPlaylists(access: MusicAccess | null, signal: AbortSignal) {
+  if (isOffline()) throw needsConnection();
+  const playlists = await allPages<Resource>("/v1/me/library/playlists?limit=100", access, signal);
   return playlists.filter(playlist => playlist.attributes.canEdit);
 }
 
 const outputTracksPath = (playlistId: string) =>
   "/v1/me/library/playlists/" + encodeURIComponent(playlistId) + "/tracks";
 
-export async function outputTracks(playlistId: string, token: string, signal: AbortSignal) {
-  return onlySongs(await allPages<Song>(outputTracksPath(playlistId) + "?limit=100", token, signal));
+export async function outputTracks(playlistId: string, access: MusicAccess | null, signal: AbortSignal) {
+  if (isOffline()) throw needsConnection();
+  return onlySongs(await allPages<Song>(outputTracksPath(playlistId) + "?limit=100", access, signal));
 }
 
-export async function appendOutputTrack(song: Song, playlistId: string, token: string, signal: AbortSignal) {
-  const headers = await authHeaders(token);
-  const response = await fetch("https://api.music.apple.com" + outputTracksPath(playlistId), {
-    method: "POST", headers: {...headers, "Content-Type": "application/json"},
+export async function appendOutputTrack(song: Song, playlistId: string, access: MusicAccess | null, signal: AbortSignal) {
+  if (!access) throw Error("Connect music first.");
+  if (isOffline()) throw needsConnection();
+  const response = await access(new URL(outputTracksPath(playlistId), "https://api.music.apple.com"), {
+    method: "POST", headers: {"Content-Type": "application/json"},
     redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
     body: JSON.stringify({data: [{id: song.id, type: song.type}]})
   }).catch(() => { throw Error("The add could not be confirmed. Check the playlist before retrying."); });

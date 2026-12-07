@@ -1,6 +1,8 @@
+import { backendFetch } from "./backend";
 import { appName } from "./branding";
+import type { DownloadedLibrary } from "./downloads";
 
-export type Kit = {
+type WebKitPlayer = {
   readonly currentPlaybackTime: number;
   readonly currentPlaybackDuration: number;
   authorize(): Promise<string>;
@@ -13,7 +15,7 @@ export type Kit = {
   removeEventListener(name: string, handler: (event: {state: number}) => void): void;
 };
 declare global {
-  interface Window { MusicKit?: { PlaybackStates: Record<string, number>; configure(options: object): Promise<Kit> } }
+  interface Window { MusicKit?: { PlaybackStates: Record<string, number>; configure(options: object): Promise<WebKitPlayer> } }
 }
 export type Song = {
   id: string;
@@ -21,30 +23,73 @@ export type Song = {
   attributes: { name: string; artistName: string; artwork?: { url: string }; genreNames?: string[]; albumName?: string; releaseDate?: string; composerName?: string; playParams?: { catalogId?: string } };
   relationships?: { artists?: { data: { id: string }[] } };
 };
+export type MusicAccess = (url: URL, init: RequestInit) => Promise<Response>;
+export type PlaybackState = "playing" | "paused" | "ended";
+export interface MusicPlayer {
+  readonly currentPlaybackTime: number;
+  readonly currentPlaybackDuration: number;
+  authorize(): Promise<MusicAccess>;
+  unauthorize(): Promise<void>;
+  /** title and artist let native players fall back to a downloaded copy when offline. */
+  setQueue(options: {song: string; library?: boolean; title?: string; artist?: string}): Promise<unknown>;
+  play(): Promise<unknown>;
+  pause(): Promise<unknown>;
+  seekToTime(seconds: number): Promise<unknown>;
+  subscribe(handler: (state: PlaybackState) => void): () => void;
+  /** Native players only: songs and playlists downloaded to this device. */
+  downloadedLibrary?(): Promise<DownloadedLibrary>;
+}
 let credentials: { token: string; expiresAt: number } | undefined;
 async function developerToken() {
   if (credentials && credentials.expiresAt * 1000 > Date.now() + 60000) return credentials.token;
-  const response = await fetch("/api/developer-token", { method: "POST", cache: "no-store" });
+  const response = await backendFetch("/api/developer-token", { method: "POST", cache: "no-store" });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error);
   credentials = data;
   return data.token as string;
 }
 
-let configuration: Promise<Kit> | undefined;
+let configuration: Promise<MusicPlayer> | undefined;
 export function prepare() {
   configuration ??= (async () => {
     if (!window.isSecureContext) throw Error("Open this app using private HTTPS on iPhone or localhost on your PC.");
     if (!window.MusicKit) throw Error("Apple MusicKit is unavailable. Check your connection and reload.");
-    return window.MusicKit.configure({ developerToken: await developerToken(), app: { name: appName, build: "1" } });
+    const sdk = window.MusicKit;
+    const kit = await sdk.configure({ developerToken: await developerToken(), app: { name: appName, build: "1" } });
+    return {
+      get currentPlaybackTime() { return kit.currentPlaybackTime; },
+      get currentPlaybackDuration() { return kit.currentPlaybackDuration; },
+      setQueue: ({song}) => kit.setQueue({song}),
+      play: () => kit.play(),
+      pause: () => kit.pause(),
+      seekToTime: seconds => kit.seekToTime(seconds),
+      unauthorize: () => kit.unauthorize(),
+      async authorize() {
+        const user = await kit.authorize();
+        if (!user) throw Error("Apple Music authorization was cancelled.");
+        return async (url, init) => {
+          if (url.origin !== "https://api.music.apple.com") throw Error("Unexpected Apple URL.");
+          const headers = new Headers(init.headers);
+          headers.set("Authorization", "Bearer " + await developerToken());
+          headers.set("Music-User-Token", user);
+          const timeout = AbortSignal.timeout(30000);
+          return fetch(url, {...init, headers, redirect:"error", cache:"no-store",
+            signal:init.signal ? AbortSignal.any([init.signal, timeout]) : timeout});
+        };
+      },
+      subscribe(handler) {
+        const states = sdk.PlaybackStates;
+        const changed = ({state}: {state:number}) => handler(
+          state === states.playing ? "playing" : state === states.completed || state === states.ended ? "ended" : "paused"
+        );
+        kit.addEventListener("playbackStateDidChange", changed);
+        return () => kit.removeEventListener("playbackStateDidChange", changed);
+      }
+    } satisfies MusicPlayer;
   })().catch(error => { configuration = undefined; throw error });
   return configuration;
 }
 
 export class AppleError extends Error {
   constructor(public status: number, public operation?: string) { super("Apple Music request failed"); }
-}
-
-export async function authHeaders(userToken: string) {
-  return { Authorization: "Bearer " + await developerToken(), "Music-User-Token": userToken };
 }

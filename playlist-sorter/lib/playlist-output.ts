@@ -1,3 +1,4 @@
+import type { MusicAccess } from "./music";
 import type { Song } from "./music";
 import { appendOutputTrack, outputTracks, recordingKey, songKey } from "./pool";
 
@@ -39,7 +40,7 @@ type Membership = {
   recent: {song: Song; expires: number}[];
 };
 
-export function createPlaylistOutput(token: string, signal: AbortSignal) {
+export function createPlaylistOutput(access: MusicAccess | null, signal: AbortSignal) {
   const playlists = new Map<string, Membership>();
 
   function membership(id: string) {
@@ -53,7 +54,7 @@ export function createPlaylistOutput(token: string, signal: AbortSignal) {
     if (entry.loading) return entry.loading;
     if (entry.index && entry.expires > Date.now()) return Promise.resolve(entry.index);
 
-    entry.loading = outputTracks(playlistId, token, signal).then(tracks => {
+    entry.loading = outputTracks(playlistId, access, signal).then(tracks => {
       const index = indexTracks(tracks);
       // A successful append may take time to appear in Apple's playlist responses.
       entry.recent = entry.recent.filter(item => item.expires > Date.now() && !index.has(item.song));
@@ -72,7 +73,7 @@ export function createPlaylistOutput(token: string, signal: AbortSignal) {
       signal.throwIfAborted();
       if (index.has(song)) return false;
       try {
-        await appendOutputTrack(song, playlistId, token, signal);
+        await appendOutputTrack(song, playlistId, access, signal);
       } catch (error) {
         // A retry must read Apple's playlist again if the append result was ambiguous.
         entry.expires = 0;

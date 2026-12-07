@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { Kit } from "../lib/music";
+import type { MusicPlayer } from "../lib/music";
 
 function clock(seconds: number) {
   const whole = Math.floor(seconds);
@@ -9,7 +9,7 @@ function clock(seconds: number) {
 }
 
 export default function SeekBar({player, active, initialPosition, disabled, onSeek}: {
-  player: Kit | null;
+  player: MusicPlayer | null;
   active: boolean;
   initialPosition: number;
   disabled: boolean;

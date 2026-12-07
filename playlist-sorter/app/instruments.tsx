@@ -5,6 +5,8 @@ import { DiscSignal, useDiscVisualization } from "./disc-visualizer";
 const paths = {
   player: "M2 10v4m4-8v12m4-15v18m4-16v14m4-11v8m4-6v4",
   sliders: "M3 7h7m4 0h7M3 17h11m4 0h3M10 4v6m6 4v6",
+  info: "M12 7v1m0 3v5m9-4a9 9 0 1 1-18 0 9 9 0 0 1 18 0z",
+  exit: "M10 4H4v16h6m4-12 4 4-4 4m-5-4h9",
   save: "M4 4h13l3 3v13H4z M8 4v6h8V4 M8 20v-6h8v6",
   music: "M9 17V6l11-2v11M9 9l11-2 M9 17a3 2.5 0 1 1-3-2.5h3 M20 15a3 2.5 0 1 1-3-2.5h3",
   layers: "m3 8 9-5 9 5-9 5z M3 12l9 5 9-5 M3 16l9 5 9-5",

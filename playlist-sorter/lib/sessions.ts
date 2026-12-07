@@ -25,7 +25,7 @@ export type Snapshot = {
   prompt: string;
   position: number;
   draftVariability?: number;
-  settings?: RecommendationSettings;
+  settings?: Partial<RecommendationSettings> & {variability?: number};
   catalogSetup?: CatalogSetup & {selection?: {query: string}};
 };
 

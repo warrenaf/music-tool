@@ -6,6 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { env, pipeline } from "@huggingface/transformers";
 import { chromium } from "playwright-core";
 
 const folder = await mkdtemp(path.join(tmpdir(), "distillate-test-"));
@@ -14,7 +15,7 @@ const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256
 await writeFile(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }));
 const base = "http://127.0.0.1:31874";
 const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", "31874"], {
-  windowsHide: true, stdio: "ignore", env: { ...process.env, MUSICKIT_TEAM_ID: "TESTTEAM00", MUSICKIT_KEY_ID: "TESTKEY000", MUSICKIT_KEY_PATH: keyFile }
+  windowsHide: true, stdio: "ignore", env: { ...process.env, DISTILLATE_NATIVE_ORIGINS:"tauri://localhost,https://tauri.localhost", DISTILLATE_WEB_ORIGIN:"", DISTILLATE_ACCESS_CODE:"test-access", MUSICKIT_TEAM_ID: "TESTTEAM00", MUSICKIT_KEY_ID: "TESTKEY000", MUSICKIT_KEY_PATH: keyFile }
 });
 let browser;
 try {
@@ -25,6 +26,24 @@ try {
   }
   const issue = origin => fetch(base + "/api/developer-token", { method: "POST", headers: { origin } });
   assert.equal((await issue("https://example.org")).status, 403);
+  for (const origin of ["tauri://localhost", "https://tauri.localhost"]) {
+    const headers = {origin, authorization:"Bearer test-access"};
+    for (const route of ["/api/access", "/api/developer-token"]) {
+      const url = base + route;
+      const preflight = await fetch(url, {method:"OPTIONS", headers:{origin}});
+      assert.equal(preflight.status, 204);
+      assert.equal(preflight.headers.get("access-control-allow-origin"), origin);
+      assert.equal((await fetch(url, {method:"POST", headers:{origin}})).status, 403);
+    }
+    assert.equal((await fetch(base + "/api/access", {method:"POST", headers})).status, 204);
+    const issued = await fetch(base + "/api/developer-token", {method:"POST", headers});
+    assert.deepEqual(JSON.parse(Buffer.from((await issued.json()).token.split(".")[1], "base64url")).origin, [origin]);
+  }
+  for (const origin of ["null", "https://tauri.localhost.example.org"]) {
+    const denied = await fetch(base + "/api/access", {method:"POST", headers:{origin, authorization:"Bearer test-access"}});
+    assert.equal(denied.status, 403);
+    assert.equal(denied.headers.get("access-control-allow-origin"), null);
+  }
   const issued = await issue(base);
   assert.equal(issued.status, 200);
   assert.match(issued.headers.get("cache-control"), /no-store/);
@@ -65,7 +84,7 @@ try {
     const url = new URL(route.request().url());
     if (url.origin === base) return route.continue();
     if (url.hostname === "js-cdn.music.apple.com") return route.fulfill({ contentType: "application/javascript", body:
-      "let attempts = 0; window.MusicKit = { PlaybackStates: {completed:10, ended:5, playing:2, paused:3}, configure: async ({app}) => (window.musicKitApp = app.name, { authorize: async () => { if (++attempts === 1) throw Error(); return 'test-user' }, unauthorize: async () => {}, addEventListener: (name, cb) => { window.playerEvent = cb }, removeEventListener: () => {}, setQueue: async options => { window.queuedSong = options.song; window.playhead = 0 }, get currentPlaybackTime() { return window.playhead ?? 0 }, get currentPlaybackDuration() { return 180 }, seekToTime: async seconds => { window.playhead = seconds }, play: async () => { window.playingSong = true }, pause: async () => { window.playingSong = false } }) }; document.dispatchEvent(new Event('musickitloaded'));" });
+      "let attempts = 0; window.MusicKit = { PlaybackStates: {completed:10, ended:5, playing:2, paused:3}, configure: async ({app}) => (window.musicKitApp = app.name, { authorize: async () => { if (++attempts === 1) throw Error(); return 'test-user' }, unauthorize: async () => { window.musicKitDisconnects = (window.musicKitDisconnects ?? 0) + 1; }, addEventListener: (name, cb) => { window.playerEvent = cb }, removeEventListener: () => {}, setQueue: async options => { window.queuedSong = options.song; window.playhead = 0 }, get currentPlaybackTime() { return window.playhead ?? 0 }, get currentPlaybackDuration() { return 180 }, seekToTime: async seconds => { window.playhead = seconds }, play: async () => { window.playingSong = true }, pause: async () => { window.playingSong = false } }) }; document.dispatchEvent(new Event('musickitloaded'));" });
     if (url.hostname === "test.mzstatic.com") return route.fulfill({
       contentType: "image/gif", body: Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64")
     });
@@ -103,28 +122,85 @@ try {
     if (url.pathname === "/v1/me/library/playlists/mix/tracks") return route.fulfill({json:{data:mixSongs}});
     return route.abort();
   });
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      constructor(url, options) {
+        if (!String(url).includes("/inference/worker.js")) return new NativeWorker(url, options);
+        // Preserve test fixtures while the real-worker suite verifies inference separately.
+        return {
+          onmessage:null, onerror:null, terminate(){},
+          postMessage(data) {
+            if (data.cancel) return;
+            fetch("/__test/embed", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({texts:data.texts})})
+              .then(response=>response.json()).then(result=>this.onmessage?.({data:{id:data.id,...result}}))
+              .catch(()=>this.onerror?.());
+          }
+        };
+      }
+    };
+  });
+  env.allowRemoteModels = false;
+  env.localModelPath = process.cwd() + "/public/inference/models/";
+  const encoder = await pipeline("feature-extraction","minilm",{dtype:"q8",device:"cpu"});
+  await page.route("**/__test/embed", async route => {
+    const {texts} = route.request().postDataJSON();
+    const tensor = await encoder(texts,{pooling:"mean",normalize:true});
+    const vectors = tensor.tolist();
+    tensor.dispose();
+    await route.fulfill({json:{vectors}});
+  });
   await page.goto(base);
   const appName = await page.locator(".footer-brand").textContent();
   assert.match(appName, /^distillate$/i);
   assert.equal(await page.title(), `${appName} • Playlist curator`);
   assert.equal(await page.locator('meta[name="apple-mobile-web-app-title"]').getAttribute("content"), appName);
   const button = name => page.getByRole("button", { name, exact: true });
+  const menu = page.getByRole("heading", {name:"Main menu",exact:true});
+  const exitDialog = page.getByRole("dialog", {name:"Exit session"});
+  async function leaveWithoutSaving() {
+    await button("Exit").click();
+    await exitDialog.or(menu).waitFor();
+    if (await exitDialog.isVisible()) await exitDialog.getByRole("button", {name:"Exit without saving"}).click();
+    await menu.waitFor();
+  }
+  async function openNew() {
+    if (await button("Exit").isVisible()) await leaveWithoutSaving();
+    await button("New Session").click();
+  }
+  await page.getByRole("heading", {name:"Connect your music"}).waitFor();
+  assert.equal(await page.getByRole("button").count(), 1);
   await button("Connect music").click();
   await page.getByText(/Sign-in did not finish/).waitFor();
   await button("Connect music").click();
-  await page.locator(".desktop-connection").getByText("Connected", {exact:true}).waitFor();
+  await menu.waitFor();
+  assert.equal(await page.getByRole("navigation", {name:"Main menu"}).getByRole("button").count(), 4);
+  await button("How to Use").click();
+  await page.getByRole("heading", {name:"Choose a direction"}).waitFor();
+  await button("Next").click();
+  await page.getByRole("heading", {name:"Shape the next song"}).waitFor();
+  await button("Next").click();
+  await button("Done").click();
+  await button("Change Music Connection").click();
+  await button("Back to menu").click();
+  await button("Change Music Connection").click();
+  await button("Disconnect music").click();
+  await button("Connect music").click();
+  await menu.waitFor();
+  assert.equal(await page.evaluate(() => window.musicKitDisconnects), 1);
   assert.equal(await page.evaluate(() => window.musicKitApp), appName);
   const config = page.getByRole("region", {name:"Session configuration"});
   const playback = page.getByRole("region", {name:"Playback"});
   const signal = playback.locator(".disc-signal");
   const spectrum = playback.locator(".disc-spectrum");
-  const deckBounds = await playback.locator(".deck-display").boundingBox();
-  assert.ok(await button("Play").isDisabled());
-  assert.deepEqual(await signal.evaluateAll(discs => discs.map(disc => disc.getAttribute("opacity"))), ["0", "0"]);
-  assert.equal(await page.getByRole("heading", {name:"No track loaded"}).count(), 1);
-  await button("Load session").click();
+  assert.equal(await playback.count(), 0);
+  await button("Load Session").click();
   await page.getByText("No saved sessions yet.").waitFor();
-  await button("Back to configuration").click();
+  await button("Back to menu").click();
+  await openNew();
+  await config.waitFor();
+  assert.equal(await button("Load Session").count(), 0);
+  assert.equal(await button("Refresh session").count(), 0);
   await button("Select music sources").click();
   await page.getByRole("checkbox", {name:"Songs",exact:true}).check();
   await page.getByLabel("Source name").fill("My source");
@@ -138,7 +214,8 @@ try {
   await button("Create new session").click();
   await page.getByText("3 songs in pool").waitFor();
   await playback.waitFor();
-  assert.deepEqual(await playback.locator(".deck-display").boundingBox(), deckBounds);
+  assert.equal(await button("Create new session").count(), 0);
+  assert.equal(await button("Load Session").count(), 0);
   assert.equal(await playback.getByText("Up next", {exact:true}).count(), 0);
   assert.equal(await playback.getByRole("button", {name:"Start a new session"}).count(), 0);
   assert.equal(await page.getByRole("heading", {name:"Song pool"}).count(), 0);
@@ -217,33 +294,39 @@ try {
       assert.ok(await page.getByRole("region", {name:"Session management"}).isVisible());
       assert.ok(await page.locator(".workspace-head").getByRole("button", {name:"Change output"}).isVisible());
       const direction = await page.getByLabel("What do you want to hear?").boundingBox();
-      const create = await button("Create new session").boundingBox();
-      assert.ok(direction.height > 100 && create.y - direction.y - direction.height < 40);
-      await button("Session settings").click();
+      const refresh = await button("Refresh session").boundingBox();
+      assert.ok(direction.height > 100 && refresh.y - direction.y - direction.height < 40);
+      await button("Settings").click();
       const bar = await page.getByRole("slider", {name:"Energy"}).boundingBox();
-      assert.ok(bar.width > 55 && bar.height > 240);
+      assert.ok(bar.width >= 44 && bar.height > 240);
       assert.ok(await config.evaluate(panel => panel.scrollHeight <= panel.clientHeight + 1));
-      await button("Session setup").click();
+      await button("Direction").click();
     }
   }
   await button("Configuration").click();
   await page.getByLabel("What do you want to hear?").fill("Mellow pop");
-  await button("Session settings").click();
-  for (const action of ["Create new session", "Refresh session", "Load session"]) {
+  await button("Settings").click();
+  for (const action of ["Create new session", "Refresh session", "Load Session"]) {
     assert.equal(await button(action).count(), 0);
   }
+  await button("Info").click();
+  await page.getByText(/slowest tracks.*full tempo range/).waitFor();
+  assert.equal(await button("Info").getAttribute("aria-expanded"), "true");
+  await button("Info").click();
   const setting = name => page.getByRole("slider", {name,exact:true});
-  const variability = setting("Variability");
+  const artistVariability = setting("Artist Variability");
+  const genreVariability = setting("Genre Variability");
   const outside = setting("Outside the pool");
   const replay = setting("Replay frequency");
   const energy = setting("Energy");
   assert.equal(await outside.inputValue(), "0");
   assert.equal(await replay.inputValue(), "0");
-  const sliderBounds = await variability.boundingBox();
-  assert.ok(sliderBounds.width > 55 && sliderBounds.height > 240);
+  const sliderBounds = await artistVariability.boundingBox();
+  assert.ok(sliderBounds.width >= 44 && sliderBounds.height > 240);
   await page.mouse.click(sliderBounds.x + sliderBounds.width / 2, sliderBounds.y + sliderBounds.height * 0.1);
-  assert.ok(Number(await variability.inputValue()) >= 0.8);
-  await variability.fill("0.6");
+  assert.ok(Number(await artistVariability.inputValue()) >= 0.8);
+  await artistVariability.fill("0.6");
+  await genreVariability.fill("0.8");
   await energy.fill("0.72");
   await button("Management").click();
   await button("Pause").click();
@@ -251,9 +334,10 @@ try {
   await button("Play").click();
   assert.equal(await page.evaluate(() => window.playingSong), true);
   await button("Configuration").click();
-  assert.equal(await variability.inputValue(), "0.6");
+  assert.equal(await artistVariability.inputValue(), "0.6");
+  assert.equal(await genreVariability.inputValue(), "0.8");
   assert.equal(await energy.inputValue(), "0.72");
-  await button("Session setup").click();
+  await button("Direction").click();
   assert.equal(await page.getByLabel("What do you want to hear?").inputValue(), "Mellow pop");
   await button("Player").click();
   await page.setViewportSize({width:1366,height:768});
@@ -269,15 +353,12 @@ try {
   await page.waitForFunction(() => document.querySelector('[aria-label="Rate 9 out of 10"]')?.getAttribute("aria-pressed") === "true");
   await button("Rating note").click();
   await explanation.fill("The warm acoustic guitar fits this mood.");
-  const feedbackRequest = page.waitForRequest(req => req.url().endsWith("/api/curate") &&
+  const feedbackRequest = page.waitForRequest(req => req.url().endsWith("/__test/embed") &&
     req.postDataJSON().texts.includes("The warm acoustic guitar fits this mood."));
   await button("Submit feedback").click();
   await feedbackRequest;
   await page.getByText("Feedback submitted.", {exact:true}).waitFor();
   const beforeRefresh = await page.evaluate(() => [window.queuedSong, window.playhead]);
-  await button("Load session").click();
-  assert.equal(await page.evaluate(() => window.playingSong), true);
-  await button("Back to configuration").click();
   await button("Refresh session").click();
   await page.getByText("Session refreshed.").waitFor();
   assert.deepEqual(await page.evaluate(() => [window.queuedSong, window.playhead]), beforeRefresh);
@@ -306,7 +387,7 @@ try {
 
   await button("Star track").click();
   assert.equal(await button("Star track").getAttribute("aria-pressed"), "true");
-  await button("Session settings").click();
+  await button("Settings").click();
   await outside.fill("1");
   const prior = await page.evaluate(() => window.queuedSong);
   await page.evaluate(() => window.playerEvent({state:10}));
@@ -328,8 +409,9 @@ try {
   await button("Skip").click();
   await page.waitForFunction(() => window.queuedSong !== "c8" && window.playingSong === true);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await button("Session setup").click();
+  await button("Direction").click();
   assert.equal(await page.getByLabel("What do you want to hear?").inputValue(), "Mellow pop");
+  await openNew();
   await button("Create new session").click();
   assert.equal(await button("Rate 9 out of 10").getAttribute("aria-pressed"), "false");
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("sleevenote:output")).id), "Archive");
@@ -340,7 +422,7 @@ try {
   await page.getByText("Feedback submitted.", {exact:true}).waitFor();
   const savedTrack = await playback.locator(".track-copy h3").textContent();
   await page.evaluate(() => { window.playhead = 73; });
-  await button("Session settings").click();
+  await button("Settings").click();
   await outside.fill("1");
   if (await button("Star track").getAttribute("aria-pressed") === "false") await button("Star track").click();
   await button("Queue songs").click();
@@ -349,10 +431,10 @@ try {
   await queueDialog.getByRole("button", {name:"Search songs"}).click();
   await queueDialog.getByRole("button", {name:/Queue Song 8/}).click();
   await queueDialog.getByRole("button", {name:"Done"}).click();
-  await button("Session setup").click();
+  await button("Direction").click();
   await button("Refresh session").click();
   await page.getByText("Session refreshed.").waitFor();
-  await button("Save session").click();
+  await button("Save").click();
   const saveDialog = page.getByRole("dialog", {name:"Save session"});
   assert.equal(await saveDialog.getByLabel("Session title").inputValue(), "Mellow pop");
   const firstTitle = "Evening mix with mellow jazz";
@@ -361,7 +443,7 @@ try {
   await page.getByText("Session saved.", {exact:true}).waitFor();
 
   await page.evaluate(() => { window.playhead = 83; });
-  await button("Save session").click();
+  await button("Save").click();
   await page.getByText("Session saved.", {exact:true}).waitFor();
   assert.equal(await saveDialog.count(), 0);
 
@@ -381,20 +463,26 @@ try {
   await page.getByRole("heading", {name:"Late night mix",level:1}).waitFor();
   await page.setViewportSize({width:390,height:844});
   await page.reload();
-  assert.equal(await button("Connect music").count(), 0);
-  await button("Management").click();
   await button("Connect music").click();
   await page.getByText(/Sign-in did not finish/).waitFor();
   await button("Connect music").click();
   await page.setViewportSize({width:1366,height:768});
-  await button("Load session").click();
-  await page.getByRole("list", {name:"Saved sessions"}).getByRole("button", {name:/^Late night mix/}).click();
+  await button("Load Session").click();
+  const savedGrid = page.getByRole("list", {name:"Saved sessions"});
+  const savedTile = savedGrid.getByRole("button", {name:/^Late night mix/});
+  const searchSessions = page.getByRole("searchbox", {name:"Search sessions"});
+  await savedTile.waitFor();
+  await searchSessions.fill("missing session");
+  await page.getByText("No sessions match your search.").waitFor();
+  await searchSessions.fill("LATE NIGHT");
+  await savedTile.click();
   await page.getByRole("heading", {name:"Late night mix",level:1}).waitFor();
   await playback.getByRole("heading", {name:savedTrack, exact:true}).waitFor();
   assert.equal(await playback.locator(".track-copy h3").textContent(), savedTrack);
-  await button("Session settings").click();
+  await button("Settings").click();
   assert.equal(await button("Star track").getAttribute("aria-pressed"), "true");
-  assert.equal(await variability.inputValue(), "0.6");
+  assert.equal(await artistVariability.inputValue(), "0.6");
+  assert.equal(await genreVariability.inputValue(), "0.8");
   assert.equal(await energy.inputValue(), "0.72");
   assert.equal(await button("Rate 7 out of 10").getAttribute("aria-pressed"), "true");
   await button("Rating note").click();
@@ -410,23 +498,25 @@ try {
   await button("Skip").click();
   await playback.getByRole("heading", {name:savedTrack, exact:true}).waitFor();
   await replay.fill("0");
-  const queuedSignal = page.waitForRequest(req => req.url().endsWith("/api/curate") &&
+  const queuedSignal = page.waitForRequest(req => req.url().endsWith("/__test/embed") &&
     req.postDataJSON().texts.some(text => text.startsWith("Song 8.")));
   await button("Skip").click();
   await queuedSignal;
-  await button("Session setup").click();
-  await button("Load session").click();
-  await button("Delete session Late night mix").click();
+  await button("Exit").click();
+  await exitDialog.getByRole("button", {name:"Cancel"}).click();
+  assert.equal(await page.evaluate(() => window.playingSong), true);
+  await leaveWithoutSaving();
+  assert.equal(await page.evaluate(() => window.playingSong), false);
+  await button("Load Session").click();
+  assert.equal(await button("Delete session Late night mix").count(), 0);
+  await savedTile.click({button:"right"});
   const deleteDialog = page.getByRole("dialog", {name:"Delete session"});
   await deleteDialog.getByRole("button", {name:"Cancel"}).click();
-  await button("Delete session Late night mix").click();
+  await savedTile.dispatchEvent("pointerdown", {pointerType:"touch", isPrimary:true});
   await deleteDialog.getByRole("button", {name:"Delete session"}).click();
   await page.getByText("No saved sessions yet.").waitFor();
-  assert.equal(await page.evaluate(() => window.playingSong), true);
-  await button("Back to configuration").click();
-  await button("Load session").click();
-  await page.getByText("No saved sessions yet.").waitFor();
-  await button("Back to configuration").click();
+  await button("Back to menu").click();
+  await openNew();
   await config.locator(".source-select").click();
   for (const name of ["My source", "Song 0", "Song 10"]) await button("Remove " + name).click();
   await page.getByLabel("Source name").fill("Mixed pool");
@@ -453,8 +543,33 @@ try {
     assert.notEqual(played[i].genreNames[0], played[i - 1].genreNames[0]);
     assert.notEqual(played[i].artistName, played[i - 1].artistName);
   }
+  // Each variability control can prioritize an unseen category independently.
+  await page.getByLabel("What do you want to hear?").fill("Music");
+  for (const [artist, genre, field, count] of [
+    ["1", "0", "artistName", 6], ["0", "1", "genreNames", 3]
+  ]) {
+    await openNew();
+    await button("Settings").click();
+    await artistVariability.fill(artist);
+    await genreVariability.fill(genre);
+    await button("Direction").click();
+    await button("Create new session").click();
+    await page.waitForFunction(() => window.playingSong === true);
+    const categories = new Set();
+    for (let index = 0; index < count; index++) {
+      const id = await page.evaluate(() => window.queuedSong);
+      const value = mixSongs.find(song => song.id === id).attributes[field];
+      categories.add(Array.isArray(value) ? value[0] : value);
+      if (index === count - 1) break;
+      await button("Skip").click();
+      await page.waitForFunction(previous => window.queuedSong !== previous, id);
+    }
+    assert.equal(categories.size, count);
+  }
+
   // Hold every other scoring input constant and provide distinct slow and fast tempo cues.
-  await page.route("**/api/curate", async route => {
+  await page.evaluate(() => { window.originalRandom = Math.random; });
+  await page.route("**/__test/embed", async route => {
     const {texts} = route.request().postDataJSON();
     const vectors = texts.map(text => {
       if (text.startsWith("slow tempo") || /\. Pop(?:\.|$)/.test(text)) return [0,1,0];
@@ -463,47 +578,77 @@ try {
     });
     await route.fulfill({json:{vectors}});
   });
-  await page.getByLabel("What do you want to hear?").fill("Music");
-  await button("Session settings").click();
-  await variability.fill("0");
-  for (const [value, genre] of [["0","Pop"],["1","Rock"]]) {
-    await button("Session settings").click();
+  for (const [value, genre, draw] of [
+    ["0","Pop",0.9], ["1","Rock",0.1], ["0.5","Pop",0.05], ["0.5","Hip-Hop/Rap",0.5], ["0.5","Rock",0.95]
+  ]) {
+    await page.evaluate(sample => { Math.random = () => sample; }, draw);
+    await openNew();
+    await button("Settings").click();
+    await artistVariability.fill("0");
+    await genreVariability.fill("0");
     await energy.fill(value);
-    await button("Session setup").click();
-    const result = page.waitForResponse(response => response.url().endsWith("/api/curate"));
+    await button("Direction").click();
+    const result = page.waitForResponse(response => response.url().endsWith("/__test/embed"));
     await button("Create new session").click();
     await result;
-    await page.waitForFunction(() => !document.querySelector(".create-key").disabled);
+    await page.waitForFunction(() => window.playingSong === true);
     const id = await page.evaluate(() => window.queuedSong);
     assert.equal(mixSongs.find(song => song.id === id).attributes.genreNames[0], genre);
   }
+  await page.evaluate(() => { Math.random = window.originalRandom; });
 
   await button("Queue songs").click();
   await queueDialog.getByRole("searchbox", {name:"Song search"}).fill("Song 8");
   await queueDialog.getByRole("button", {name:"Search songs"}).click();
   await queueDialog.getByRole("button", {name:"Queue Song 8"}).click();
   await queueDialog.getByRole("button", {name:"Done"}).click();
-  const nextRequest = page.getByLabel("Next-song request");
+  const nextRequest = page.getByLabel("Next-song request", {exact:true});
   const playingBeforeRequest = await page.evaluate(() => window.queuedSong);
-  await nextRequest.fill("Play Bulletproof by La Roux");
+  await nextRequest.fill("Play Song 8");
   await button("Request next song").click();
   await page.getByText("Request queued for the next song.").waitFor();
   assert.equal(await page.evaluate(() => window.queuedSong), playingBeforeRequest);
+
+  await page.setViewportSize({width:390,height:844});
+  await button("Management").click();
+  assert.equal(await nextRequest.isVisible(), false);
+  await button("Player").click();
+  const requestKey = playback.getByRole("button", {name:"Request",exact:true});
+  const queueButtonBounds = await button("Queue songs").boundingBox();
+  const requestButtonBounds = await requestKey.boundingBox();
+  assert.ok(requestButtonBounds.y >= queueButtonBounds.y + queueButtonBounds.height);
+  const requestDialog = page.getByRole("dialog", {name:"Request next song"});
+  const requestText = requestDialog.getByRole("textbox", {name:"Next-song request"});
+  await requestKey.click();
+  assert.equal(await requestText.inputValue(), "Play Song 8");
+  await requestText.fill("Play Zombie by The Cranberries");
+  await requestDialog.getByRole("button", {name:"Request",exact:true}).click();
+  await page.getByText("Request queued for the next song.").waitFor();
+  await requestKey.click();
+  assert.equal(await requestText.inputValue(), "Play Zombie by The Cranberries");
+  await requestText.fill("Play Bulletproof by La Roux");
   await page.evaluate(() => window.playerEvent({state:10}));
+  await playback.locator(".player-toolbar").getByText("Paused", {exact:true}).waitFor();
+  assert.equal(await page.evaluate(() => window.queuedSong), playingBeforeRequest);
+  await requestDialog.getByRole("button", {name:"Request",exact:true}).click();
   await page.waitForFunction(() => window.queuedSong === "mix-1-0");
+  await page.setViewportSize({width:1366,height:768});
+  assert.equal(await requestKey.isVisible(), false);
   assert.equal(await nextRequest.inputValue(), "");
   assert.equal(await page.getByLabel("What do you want to hear?").inputValue(), "Music");
   await button("Skip").click();
   await page.waitForFunction(() => window.queuedSong === "c8");
-  const normalPick = page.waitForRequest(req => req.url().endsWith("/api/curate") && req.postDataJSON().texts[0] === "Music");
+  const normalPick = page.waitForRequest(req => req.url().endsWith("/__test/embed") && req.postDataJSON().texts[0] === "Music");
   await button("Skip").click();
   await normalPick;
 
-  await button("Session settings").click();
+  await openNew();
+  await button("Settings").click();
   await outside.fill("1");
-  await button("Session setup").click();
+  await button("Direction").click();
   await button("No source").click();
-  assert.ok(await button("Create new session").isDisabled());
+  await button("Create new session").click();
+  await page.getByText("Enter a listening direction before creating a session.", {exact:true}).waitFor();
   assert.equal(await config.locator(".source-select").count(), 0);
   const direction = page.getByLabel("What do you want to hear?");
   await direction.fill("Play late-night jazz for reading");
@@ -512,7 +657,7 @@ try {
     return url.pathname === "/v1/catalog/us/search"
       && url.searchParams.get("types") === "songs" && url.searchParams.get("term") === "late-night jazz";
   });
-  const catalogDirection = page.waitForRequest(req => req.url().endsWith("/api/curate")
+  const catalogDirection = page.waitForRequest(req => req.url().endsWith("/__test/embed")
     && req.postDataJSON().texts[0] === "Play late-night jazz for reading");
   await button("Create new session").click();
   await catalogSearch;
@@ -526,17 +671,22 @@ try {
   await page.getByText("3 songs in pool", {exact:true}).waitFor();
   assert.equal(await page.evaluate(() => window.queuedSong), trackBeforeRefresh);
 
-  await button("Save session").click();
+  await button("Save").click();
   const catalogSave = page.getByRole("dialog", {name:"Save session"});
   await catalogSave.getByRole("button", {name:"Save session"}).click();
   await page.getByText("Session saved.", {exact:true}).waitFor();
-  await button("My pool").click();
-  await button("Mixed pool").waitFor();
-  await button("Load session").click();
+  await button("Exit").click();
+  await menu.waitFor();
+  assert.equal(await exitDialog.count(), 0);
+  await button("Load Session").click();
   await page.getByRole("list", {name:"Saved sessions"}).getByRole("button", {name:/^Ambient synth for studying/}).click();
   await button("No source").waitFor();
   assert.equal(await button("No source").getAttribute("aria-pressed"), "true");
   assert.equal(await direction.inputValue(), "Ambient synth for studying");
+  await direction.fill("More ambient synth");
+  await button("Exit").click();
+  await exitDialog.getByRole("button", {name:"Save and exit"}).click();
+  await menu.waitFor();
   assert.deepEqual(duplicateKeyErrors, []);
   console.log("Passed curation, playback, live recommendation settings, favorites, replay, playlists, and saved-session checks.");
 } finally {

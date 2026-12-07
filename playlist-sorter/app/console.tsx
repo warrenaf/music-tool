@@ -11,8 +11,8 @@ export function MusicConnection({connected, connect, ready, busy, retry}: {
   </button>;
 }
 
-export function Workspace({title, canSave, onSave, onRename, connection, destination, tabs, children, status, playing}: {
-  title: string; canSave: boolean; onSave: () => void; onRename?: () => void;
+export function Workspace({title, canSave, onSave, onExit, onRename, connection, destination, tabs, children, status, playing}: {
+  title: string; canSave: boolean; onSave: () => void; onExit: () => void; onRename?: () => void;
   connection: ReactNode; destination: ReactNode; tabs: ReactNode; children: ReactNode; status: string; playing: boolean;
 }) {
   return <>
@@ -23,7 +23,8 @@ export function Workspace({title, canSave, onSave, onRename, connection, destina
       </button> : title}</h1>
       <div className="workspace-actions">
         <div className="desktop-connection">{connection}{destination}</div>
-        <button onClick={onSave} disabled={!canSave}><Icon name="save" size={16}/>Save session</button>
+        <button onClick={onSave} disabled={!canSave}><Icon name="save" size={16}/>Save</button>
+        <button onClick={onExit} disabled={!canSave}><Icon name="exit" size={16}/>Exit</button>
       </div>
     </header>
     {tabs}
@@ -31,7 +32,7 @@ export function Workspace({title, canSave, onSave, onRename, connection, destina
     <footer data-message={!!status}>
       <span role="status"><i className="status-dot" data-on={playing}/>{status || (playing ? "Playback active" : "Playback idle")}</span>
       <span className="footer-brand">{appName}</span>
-      <span className="footer-mark"><Icon name="folder" size={14}/>Sessions stored in this browser</span>
+      <span className="footer-mark"><Icon name="folder" size={14}/>Sessions stored on this device</span>
     </footer>
   </>;
 }

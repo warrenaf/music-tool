@@ -1,18 +1,22 @@
 # Distillate
 
-Distillate builds adaptive Apple Music listening sessions.
+Distillate builds adaptive Apple Music listening sessions. See [platform setup and builds](PLATFORMS.md) for the website, iPhone app, and Windows app.
 
 ## Start an adaptive session
 
-Connect Apple Music and open **Select music sources** in Session configuration. Search **My library** or the **Apple Music catalog** for playlists, artists, albums, and individual songs. Select your sources, choose **Done**, describe the sound you want under **Listening direction**, then choose **Create new session**.
+Connect Apple Music, then choose **New Session** and open **Select music sources** in Direction. Search **My library** or the **Apple Music catalog** for playlists, artists, albums, and individual songs. Select your sources, choose **Done**, describe the sound you want under **Listening direction**, then choose **Create new session**.
 
 To start without choosing a music source, set **Session source** to **No source**, describe what you want to hear in **Listening direction**, and choose **Create new session**. Distillate searches Apple Music for songs using your description and ranks the results against it. Use **Refresh session** to search again with an updated direction.
 
-In **Session setup**, use **Refresh session** to apply source and direction edits while keeping your playback history, ratings, and manual queue. **Session settings** applies Variability, Energy, Outside the pool, and Replay frequency to the next automatic recommendation. Energy uses tempo cues in song metadata. Star tracks to make them stronger vibe references and more likely to replay. Stars are stored in this browser.
+In a session, open **Direction** and use **Refresh session** to apply source and direction edits while keeping your playback history, ratings, and manual queue. **Settings** applies Artist Variability, Genre Variability, Energy, Outside the pool, and Replay frequency to the next automatic recommendation. Higher variability favors artists or genres you haven’t heard in the session. Energy uses tempo cues in song metadata and explores the full tempo range at the midpoint. Star tracks to make them stronger vibe references and more likely to replay. Stars are stored in this browser.
 
-**Add to playlist** writes the current track to the destination Apple Music playlist. Use **Change** beside its name to choose another destination. **Save session** prompts for a title on the first save and updates that snapshot on later saves. Double-click the title to rename the session. In **Load session**, choose a snapshot to load it at its saved position or use **Delete** to remove it. Narrow windows offer Player, Configuration, and Management tabs with playback controls available on each.
+**Add to playlist** writes the current track to the destination Apple Music playlist. Use **Change** beside its name to choose another destination. **Save** prompts for a title on the first save and updates that snapshot on later saves. Double-click the title to rename the session. **Exit** returns to the main menu and prompts if the session has unsaved changes. In **Load Session**, search by title and choose a session to resume it. Press and hold or right-click a saved session to open the delete confirmation. Narrow windows offer Player, Configuration, and Management tabs with playback controls available on each.
 
-The model downloads on first use and is cached in `.next/cache/curator`. Prompts and listening feedback are processed by your local server. Mystery track discovery sends search terms to Apple Music. Saved sessions include their queue and feedback.
+The recommendation model runs on your device, in a background worker in the browser or app. Installed apps include the model. The website downloads it from the same server on first use (about 37 MB) and keeps it in the browser cache. Prompts, song descriptions and listening feedback are not sent to a server for scoring. Apple Music search, library access and playback still need a network connection, and mystery track discovery sends search terms to Apple Music. Saved sessions include their queue and feedback.
+
+In the iPhone app, Distillate keeps working without an internet connection by choosing from songs and playlists downloaded to the phone. Catalog search and playlist writes wait for a connection. The website and Windows app need internet for Apple Music. See [offline mode](PLATFORMS.md#offline-mode-with-downloaded-music).
+
+`npm run build` and `npm run native:build` first run `npm run inference:prepare`. It downloads the pinned model revision into the ignored `public/inference` folder once, checks its SHA-256, copies the ONNX Runtime WebAssembly files and builds the worker. See [PLATFORMS.md](PLATFORMS.md#local-recommendation-model).
 
 ## Run on Windows
 
@@ -64,4 +68,4 @@ npm run build
 npm test
 ```
 
-The smoke test uses Chrome on macOS or Edge on Windows, a temporary signing key, and simulated Apple Music responses. It covers sign-in, pool selection, playback, ratings, and mystery tracks.
+The smoke test uses Chrome on macOS or Edge on Windows, a temporary signing key, and simulated Apple Music responses. It covers sign-in, pool selection, playback, ratings, and mystery tracks. Run `node tests/local-inference.mjs` to test the real model in the browser worker against the Node reference implementation.

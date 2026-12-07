@@ -1,0 +1,12 @@
+{
+  "identifier": "ios-music",
+  "platforms": [
+    "iOS"
+  ],
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "apple-music:default"
+  ]
+}

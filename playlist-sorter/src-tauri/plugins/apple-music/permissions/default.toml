@@ -1,0 +1,3 @@
+[default]
+description = "Apple Music operations for the local Distillate window"
+permissions = ["allow-authorize", "allow-disconnect", "allow-request", "allow-load", "allow-play", "allow-pause", "allow-seek", "allow-snapshot", "allow-downloads"]

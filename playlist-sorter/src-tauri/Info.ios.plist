@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>NSAppleMusicUsageDescription</key><string>Distillate uses your music library to recommend songs, play them, and save your picks to playlists.</string>
+<key>UIBackgroundModes</key><array><string>audio</string></array>
+<key>NSLocalNetworkUsageDescription</key><string>Connect to your Distillate recommendation server on your local network.</string>
+<key>UIStatusBarHidden</key><true/>
+<key>UIViewControllerBasedStatusBarAppearance</key><false/>
+</dict></plist>

@@ -1,3 +1,5 @@
+import { preferences } from "../lib/storage";
+import type { MusicAccess } from "../lib/music";
 import { useEffect, useRef, useState } from "react";
 import { AppleError, type Song } from "../lib/music";
 import { outputPlaylists, type Resource } from "../lib/pool";
@@ -5,7 +7,7 @@ import { createPlaylistOutput, playlistTrackKey, type PlaylistDestination } from
 
 const outputKey = "sleevenote:output";
 
-export function usePlaylistOutput(token: string, track: Song | undefined, onAuthorizationError: () => void) {
+export function usePlaylistOutput(access: MusicAccess | null, track: Song | undefined, onAuthorizationError: () => void) {
   const [output, setOutput] = useState<PlaylistDestination>();
   const [picker, setPicker] = useState<{playlists: Resource[]; track?: Song}>();
   const [loadingPicker, setLoadingPicker] = useState(false);
@@ -17,22 +19,22 @@ export function usePlaylistOutput(token: string, track: Song | undefined, onAuth
 
   useEffect(() => {
     try {
-      const value = JSON.parse(localStorage.getItem(outputKey) ?? "null");
+      const value = JSON.parse(preferences.getItem(outputKey) ?? "null");
       if (typeof value?.id === "string" && typeof value.name === "string") setOutput(value);
     } catch { /* Browser storage may be unavailable. */ }
   }, []);
 
   useEffect(() => {
-    if (!token) return;
+    if (!access) return;
     const control = new AbortController();
-    library.current = {client:createPlaylistOutput(token, control.signal), signal:control.signal};
+    library.current = {client:createPlaylistOutput(access, control.signal), signal:control.signal};
     return () => {
       control.abort();
       library.current = null;
       pendingAdds.current.clear();
       pickerRequest.current = false;
     };
-  }, [token]);
+  }, [access]);
 
   const playlistId = output?.id;
   useEffect(() => {
@@ -50,7 +52,7 @@ export function usePlaylistOutput(token: string, track: Song | undefined, onAuth
     check();
     window.addEventListener("focus", check);
     return () => { active = false; window.removeEventListener("focus", check); };
-  }, [track, playlistId, token]);
+  }, [track, playlistId, access]);
 
   function showError(error: unknown, signal: AbortSignal) {
     if (signal.aborted) return;
@@ -65,7 +67,7 @@ export function usePlaylistOutput(token: string, track: Song | undefined, onAuth
     setLoadingPicker(true);
     setNotice("Loading output playlists…");
     try {
-      const playlists = await outputPlaylists(token, api.signal);
+      const playlists = await outputPlaylists(access, api.signal);
       api.signal.throwIfAborted();
       setNotice("");
       setPicker({playlists, track:song});
@@ -102,7 +104,7 @@ export function usePlaylistOutput(token: string, track: Song | undefined, onAuth
 
   function setDefault(playlist: Resource) {
     const destination = {id:playlist.id, name:playlist.attributes.name};
-    try { localStorage.setItem(outputKey, JSON.stringify(destination)); }
+    try { preferences.setItem(outputKey, JSON.stringify(destination)); }
     catch { /* Keep the selection in memory if browser storage is unavailable. */ }
     setOutput(destination);
     setPicker(undefined);
