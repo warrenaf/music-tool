@@ -93,9 +93,12 @@ try {
     if (url.pathname.endsWith("/search")) {
       const term = url.searchParams.get("term");
       const catalogMatches = /late-night jazz/i.test(term) ? [catalogSong(42), catalogSong(43)] :
-        /ambient synth/i.test(term) ? [catalogSong(51), catalogSong(52), catalogSong(53)] : [catalogSong(0), catalogSong(8)];
+        /ambient synth/i.test(term) ? [catalogSong(51), catalogSong(52), catalogSong(53)] :
+        /song 77/i.test(term) ? [catalogSong(77)] :
+        /hyperpop/i.test(term) ? [{...catalogSong(90), attributes:{...catalogSong(90).attributes, name:"Something Hyperpop"}}] : [catalogSong(0), catalogSong(8)];
       const results = Object.fromEntries(url.searchParams.get("types").split(",").map(type => {
         const data = type === "songs" ? catalogMatches :
+          type === "playlists" ? (/hyperpop/i.test(term) ? [{id:"pl.hyperpop", type:"playlists", attributes:{name:"Hyperpop Essentials"}}] : []) :
           type === "library-songs" ? [song(0), song(10)] : type === "library-playlists" ? [url.searchParams.get("term") === "Mixed pool" ? mixSource : source] : [];
         return [type, { data }];
       }));
@@ -119,6 +122,9 @@ try {
     if (url.pathname === "/v1/me/library/playlists/source/tracks") {
       return route.fulfill({ json: { data: [song(0), song(1)] } });
     }
+    if (url.pathname === "/v1/catalog/us/playlists/pl.hyperpop/tracks") return route.fulfill({json:{data:[
+      {id:"hp1", type:"songs", attributes:{name:"Ringtone", artistName:"Glitter Engine", genreNames:["Hyperpop"]}},
+      {id:"hp2", type:"songs", attributes:{name:"Static Heart", artistName:"Glitter Engine", genreNames:["Hyperpop"]}}]}});
     if (url.pathname === "/v1/me/library/playlists/mix/tracks") return route.fulfill({json:{data:mixSongs}});
     return route.abort();
   });
@@ -641,6 +647,18 @@ try {
   const normalPick = page.waitForRequest(req => req.url().endsWith("/__test/embed") && req.postDataJSON().texts[0] === "Music");
   await button("Skip").click();
   await normalPick;
+  // A request overrides a pool-only session and finds a song that exists only in the catalog.
+  await nextRequest.fill("Play Song 77");
+  await button("Request next song").click();
+  await page.getByText("Request queued for the next song.").waitFor();
+  await button("Skip").click();
+  await page.waitForFunction(() => window.queuedSong === "c77");
+  // A style request plays music in that style, not a song whose title contains the words.
+  await nextRequest.fill("play something hyperpop");
+  await button("Request next song").click();
+  await page.getByText("Request queued for the next song.").waitFor();
+  await button("Skip").click();
+  await page.waitForFunction(() => ["hp1", "hp2"].includes(window.queuedSong));
 
   await openNew();
   await button("Settings").click();

@@ -47,6 +47,12 @@ private struct SeekArgs: Decodable { let seconds: Double }
 final class AppleMusicPlugin: Plugin {
     @MainActor private var duration = 0.0
     @MainActor private var started = false
+    // End-of-song detection. At the end of its queue ApplicationMusicPlayer usually reports
+    // .paused (not .stopped) and rewinds to 0, so remember where playback last was.
+    @MainActor private var finished = false
+    @MainActor private var wasPlaying = false
+    @MainActor private var lastPlayingTime = 0.0
+    @MainActor private var lastPlayingAt = Date.distantPast
     @MainActor private var ownsAudioSession = false
     @MainActor private var player: ApplicationMusicPlayer { .shared }
 
@@ -71,6 +77,7 @@ final class AppleMusicPlugin: Plugin {
     @objc func disconnect(_ invoke: Invoke) {
         Task { @MainActor in
             started = false
+            resetEndDetection()
             player.stop()
             if ownsAudioSession {
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -170,6 +177,7 @@ final class AppleMusicPlugin: Plugin {
                 }
                 guard let song else { invoke.reject("Song unavailable in this storefront or not downloaded."); return }
                 started = false
+                resetEndDetection()
                 duration = song.duration ?? 0
                 player.queue = [song]
                 invoke.resolve(["duration":duration])
@@ -184,6 +192,7 @@ final class AppleMusicPlugin: Plugin {
                 try audio.setCategory(.playback)
                 try audio.setActive(true)
                 ownsAudioSession = true
+                resetEndDetection()
                 try await player.play()
                 started = true
                 invoke.resolve()
@@ -208,16 +217,39 @@ final class AppleMusicPlugin: Plugin {
         let args = try invoke.parseArgs(SeekArgs.self)
         Task { @MainActor in
             player.playbackTime = max(0, args.seconds)
+            resetEndDetection()
             invoke.resolve()
         }
+    }
+
+    @MainActor private func resetEndDetection() {
+        finished = false
+        wasPlaying = false
+        lastPlayingTime = 0
+        lastPlayingAt = .distantPast
     }
 
     @objc func snapshot(_ invoke: Invoke) {
         Task { @MainActor in
             let status = player.state.playbackStatus
             let time = player.playbackTime
-            let ended = started && status == .stopped
-            let state = ended ? "ended" : status == .playing ? "playing" : "paused"
+            if status == .playing {
+                wasPlaying = true
+                lastPlayingTime = time
+                lastPlayingAt = Date()
+            } else if started && !finished {
+                if status == .stopped {
+                    finished = true
+                } else if wasPlaying {
+                    // First sample after playback halted: it ran to the end if the player rewound and
+                    // the song would have reached its end since the last sample (covers time in background).
+                    let projected = lastPlayingTime + Date().timeIntervalSince(lastPlayingAt)
+                    let rewound = time < 1 && time < lastPlayingTime - 3
+                    finished = duration > 0 && rewound && projected >= duration - 3
+                }
+                wasPlaying = false
+            }
+            let state = finished ? "ended" : status == .playing ? "playing" : "paused"
             invoke.resolve(["state": state, "time": time.isFinite ? time : 0, "duration": duration])
         }
     }

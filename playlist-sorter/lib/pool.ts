@@ -82,6 +82,21 @@ export async function searchCatalogSongs(terms: string[], access: MusicAccess | 
   return uniqueSongs(onlySongs(results.flat() as Song[]).filter(song => song.type === "songs"));
 }
 
+// Songs for a style request such as "something hyperpop": tracks from Apple's top playlists for
+// that style, so the search matches the music rather than song titles. Offline, every downloaded
+// song is a candidate and recommendation scoring ranks them.
+export async function searchStyleSongs(term: string, access: MusicAccess | null, signal: AbortSignal) {
+  if (usingDownloads()) return downloadedSongs(signal);
+  const store = await storefront(access, signal);
+  const playlists = (await search("/v1/catalog/" + store + "/search", ["playlists"], term, access, signal)).slice(0, 2);
+  const read = poolReader(access, signal);
+  const tracks = await Promise.all(playlists.map(playlist => resourceTracks(playlist, store, read).catch(error => {
+    if (signal.aborted) throw error;
+    return [];
+  })));
+  return uniqueSongs(tracks.flat().filter(song => song.type === "songs"));
+}
+
 export const songKey = (song: Song) => song.type === "songs" ? song.id : song.attributes.playParams?.catalogId || "library:" + song.id;
 const uniqueSongs = (songs: Song[]) => [...new Map(songs.map(song => [songKey(song), song])).values()];
 const onlySongs = (items: Song[]) => items.filter(item => ["songs", "library-songs"].includes(item.type) && item.attributes?.name && item.attributes?.artistName);

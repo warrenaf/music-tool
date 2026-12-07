@@ -184,6 +184,14 @@ footer>span {display:flex;align-items:center;gap:8px;min-width:0;overflow-wrap:a
 .flow-connection {display:grid;justify-items:center;gap:var(--space);text-align:center}
 .flow-connection button {min-height:44px;font-size:15px}
 .flow-connection p {max-width:36ch;color:var(--muted)}
+.privacy-link {color:var(--dim);font-size:13px}
+.privacy {height:auto;min-height:100dvh;display:block;padding:clamp(24px,6vw,64px) var(--pad);overflow:auto}
+.privacy article {max-width:68ch;margin:0 auto;line-height:1.6}
+.privacy h1 {font-size:28px;margin-bottom:4px}
+.privacy h2 {font-size:17px;margin:28px 0 6px;color:var(--accent)}
+.privacy p {color:var(--ink)}
+.privacy a {color:var(--accent)}
+.privacy .effective {color:var(--dim);font-size:14px;margin-bottom:16px}
 .guide-card {display:grid;gap:var(--space);padding:var(--pad)}
 .guide-card p {color:var(--muted);max-width:52ch}
 .guide-actions {display:flex;justify-content:space-between;gap:var(--gap)}

@@ -7,7 +7,7 @@ import { MusicConnection } from "./console";
 import Curator from "./curator";
 import { FlowPage } from "./session-flow";
 
-export default function Dashboard({nativePlayer}: {nativePlayer?: MusicPlayer}) {
+export default function Dashboard({nativePlayer, privacyHref}: {nativePlayer?: MusicPlayer; privacyHref?: string}) {
   const kit = useRef<MusicPlayer | null>(null);
   const connecting = useRef(false);
   const [access, setAccess] = useState<MusicAccess | null>(null);
@@ -104,7 +104,7 @@ export default function Dashboard({nativePlayer}: {nativePlayer?: MusicPlayer}) 
       onAuthorizationError={()=>void disconnect()} onDisconnect={()=>void disconnect(true)}
       connectionBusy={busy} nativeConnection={!!nativePlayer}/>
     : <FlowPage title="Connect your music" status={notice || networkNotice}>
-      <div className="flow-connection">{connection}</div>
+      <div className="flow-connection">{connection}{privacyHref && <a className="privacy-link" href={privacyHref}>Privacy</a>}</div>
     </FlowPage>}
   </main>;
 }

@@ -3,7 +3,7 @@ import type { MusicAccess } from "./music";
 import { defaultSettings, type RecommendationSettings } from "./recommendation-settings";
 import type { Song } from "./music";
 import { mixVibes, normalize, repeatRules, songGenres } from "./variety";
-import { recordingKey, searchCatalogSongs, songKey } from "./pool";
+import { recordingKey, searchCatalogSongs, searchStyleSongs, songKey } from "./pool";
 
 export type Feedback = { song: Song; rating?: number; note?: string; queued?: boolean; vibe?: string; listen?: "completed" | "skipped" };
 
@@ -25,6 +25,32 @@ const similarity = (a: number[], b: number[]) => a.reduce((sum, value, i) => sum
 
 function searchPhrase(instructions: string) {
   return instructions.trim().replace(/^(?:please\s+)?(?:play|find|queue|put on)\s+/i, "").replace(/\s+by\s+/i, " ");
+}
+
+/**
+ * Splits a next-song request into a specific song ("Zombie by The Cranberries") or a style
+ * ("something hyperpop", "a chill song", "something by Charli XCX"). Style requests are matched
+ * against music, not song titles.
+ */
+export function parseRequest(text: string) {
+  let term = text.trim().replace(/[.!?]+$/, "")
+    .replace(/^(?:(?:can|could|would) you\s+|please\s+)+/i, "")
+    .replace(/^(?:play|find|queue|put on|give me|let'?s hear|i(?:'d like| want)(?: to (?:hear|listen to))?)\s+/i, "")
+    .replace(/^me\s+/i, "").trim();
+  if (/^(?:something|anything|whatever|music|songs?)$/i.test(term)) return {term:"music", style:true};
+  const quoted = term.match(/^["“'‘](.+)["”'’]$/);
+  if (quoted) return {term:quoted[1].trim(), style:false};
+  let style = false;
+  const strip = (pattern: RegExp) => {
+    const next = term.replace(pattern, "").trim();
+    if (next && next !== term) { term = next; style = true; }
+  };
+  strip(/^(?:(?:something|anything|some|any|another|more|other)\s+)+/i);
+  strip(/\s+(?:songs?|tracks?|tunes?|music|stuff|vibes?|bangers?|jams?)$/i);
+  if (style) term = term.replace(/^an?\s+/i, "").trim() || term;
+  strip(/^(?:(?:songs?|tracks?|tunes?|music)\s+)?(?:by|from)\s+/i);
+  strip(/^(?:like|similar to|that sounds like)\s+/i);
+  return {term, style};
 }
 
 export function catalogPool(direction: string, access: MusicAccess | null, signal: AbortSignal) {
@@ -231,4 +257,28 @@ export function replayTrack(history: Feedback[], pool: Song[], settings: Recomme
   const candidates = older.length || settings.replay < 1 ? older : eligible;
   let draw = Math.random() * candidates.reduce((total, candidate) => total + candidate.weight, 0);
   return candidates.find(candidate => (draw -= candidate.weight) < 0)?.item;
+}
+
+/** Picks the song for a next-song request from the session pool or, beyond it, Apple Music
+ * (the downloaded library when offline). Session pool and replay settings don't apply. */
+export async function requestPick(pool: Song[], seen: Set<string>, text: string, history: Feedback[], access: MusicAccess | null, signal: AbortSignal, settings: RecommendationSettings, starred: ReadonlySet<string>) {
+  const {term, style} = parseRequest(text);
+  const [inside] = await picks(pool, seen, term, history, signal, settings, starred, pool, true);
+  let outside: typeof inside | undefined;
+  try {
+    const found = style ? await searchStyleSongs(term, access, signal) : await searchCatalogSongs([searchPhrase(term)], access, signal);
+    const ids = new Set([...seen, ...pool.map(songKey)]);
+    const recordings = new Set([...pool, ...history.map(item => item.song)].map(recordingKey));
+    const candidates = found.filter(song => !ids.has(songKey(song)) && !recordings.has(recordingKey(song)));
+    [outside] = await picks(candidates, seen, term, history, signal, settings, starred, pool, true);
+  } catch (error) {
+    if (signal.aborted) throw error;
+  }
+  if (!inside || !outside) return inside ?? outside;
+  if (style) {
+    // Keep a pool song only when its genre or artist names the requested style.
+    const key = normalize(term);
+    return normalize([...(inside.song.attributes.genreNames ?? []), inside.song.attributes.artistName].join(" ")).includes(key) ? inside : outside;
+  }
+  return inside.score >= outside.score ? inside : outside;
 }

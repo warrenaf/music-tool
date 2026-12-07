@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AppleError, type MusicPlayer, type Song } from "../lib/music";
 import { onModelLoading } from "../lib/embeddings";
 import { usingDownloads } from "../lib/downloads";
-import { catalogPool, picks, replayTrack, skipFeedback, surprise, type Feedback } from "../lib/curator";
+import { catalogPool, picks, replayTrack, requestPick, skipFeedback, surprise, type Feedback } from "../lib/curator";
 import OutputDialog from "./output-dialog";
 import { usePlaylistOutput } from "./use-playlist-output";
 import WritingDrawer from "./writing-drawer";
@@ -218,12 +218,20 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     nextRequest?: string; fromPool?: boolean;
   } = {}): Promise<Session> {
     const {pool, seen, feedback} = base;
-    const instructions = nextRequest ?? base.prompt;
+    if (nextRequest) {
+      // A request overrides the session's pool and replay settings. See requestPick.
+      const pick = await requestPick(pool, seen, nextRequest, feedback, access, signal, settings, starred);
+      signal.throwIfAborted();
+      if (!pick) return {...base, current:undefined};
+      const current = {...pick.song};
+      return {...base, current, seen:new Set(seen).add(songKey(current)), feedback:[...feedback, {song:current, vibe:pick.vibe}]};
+    }
+    const instructions = base.prompt;
     const outside = fromPool ? 0 : settings.outside;
-    const replay = nextRequest || fromPool ? 0 : settings.replay;
+    const replay = fromPool ? 0 : settings.replay;
     const repeat = replay > 0 && Math.random() < replay ? replayTrack(feedback, pool, settings, starred) : undefined;
-    const discover = () => surprise(pool, seen, instructions, feedback, nextRequest ? [] : base.queue, access, signal, settings, starred, !!nextRequest);
-    const fresh = () => picks(pool, seen, instructions, feedback, signal, settings, starred, pool, !!nextRequest);
+    const discover = () => surprise(pool, seen, instructions, feedback, base.queue, access, signal, settings, starred);
+    const fresh = () => picks(pool, seen, instructions, feedback, signal, settings, starred, pool);
     const playOutside = !repeat && replay < 1 && outside > 0 && Math.random() < outside;
     let ranked: Awaited<ReturnType<typeof picks>> = [];
     let pick = repeat;
@@ -240,7 +248,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     const current = {...pick.song};
     const entry = {song:current, vibe:pick.vibe, rating:repeat?.rating, note:repeat?.note};
     return {...base, current, seen:new Set(seen).add(songKey(current)), feedback:[...feedback, entry],
-      queue:nextRequest ? base.queue : ranked.map(item => item.song)};
+      queue:ranked.map(item => item.song)};
   }
 
   function showRecommendationStatus() {

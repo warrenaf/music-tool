@@ -49,7 +49,7 @@ export default function QueueDialog({queue, current, busy, message, onSearch, on
     <p className="notice" role="status">{message}</p>
     <ul className="scroll-list" aria-label="Song search results">{results.map(item => <li key={item.type + "/" + item.id}>
       <button className="secondary queue-result" disabled={busy || [current, ...queue].some(song => song && songKey(song) === songKey(item as Song))}
-        onClick={() => onAdd(item)}>Queue {item.attributes.name}<small>{item.attributes.artistName}</small></button>
+        aria-label={"Queue " + item.attributes.name} onClick={() => onAdd(item)}>{item.attributes.name}<small>{item.attributes.artistName}</small></button>
     </li>)}</ul>
     {!!queue.length && <><h3>Queued to play next</h3><ol className="scroll-list">{queue.map(song => <li key={songKey(song)}>
       <span>{song.attributes.name}</span>
