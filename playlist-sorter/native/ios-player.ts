@@ -32,13 +32,15 @@ export function iosPlayer(): MusicPlayer {
     },
     unauthorize: () => call<void>("disconnect"),
     downloadedLibrary: () => call<DownloadedLibrary>("downloads"),
-    async setQueue({song, library = false, title, artist}) {
+    async setQueue({song, library = false, title, artist, key}) {
       revision++;
-      const result = await call<{duration:number}>("load", {song, library, title:title ?? null, artist:artist ?? null});
+      const result = await call<{duration:number}>("load", {song, library, title:title ?? null, artist:artist ?? null, key:key ?? null});
       duration = result.duration;
       time = 0;
       revision++;
     },
+    setUpcoming: songs => call("upcoming", {items:songs.map(({song, library = false, title, artist, key}) =>
+      ({song, library, title:title ?? null, artist:artist ?? null, key:key ?? null}))}),
     play: () => call("play"),
     pause: () => call("pause"),
     seekToTime: seconds => call("seek", {seconds}),
@@ -51,12 +53,12 @@ export function iosPlayer(): MusicPlayer {
         fetching = true;
         const version = revision;
         try {
-          const frame = await call<{time:number; duration:number; state:PlaybackState}>("snapshot");
+          const frame = await call<{time:number; duration:number; state:PlaybackState; current?: string}>("snapshot");
           if (!live || version !== revision) return;
           time = frame.time;
           duration = frame.duration;
-          const key = version + ":" + frame.state;
-          if (key !== last) { last = key; listener(frame.state); }
+          const key = version + ":" + frame.state + ":" + (frame.current ?? "");
+          if (key !== last) { last = key; listener(frame.state, frame.current || undefined); }
         } catch { /* The webview may be suspended. Resample on foreground. */ }
         finally { fetching = false; }
       }

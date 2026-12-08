@@ -25,17 +25,24 @@ export type Song = {
 };
 export type MusicAccess = (url: URL, init: RequestInit) => Promise<Response>;
 export type PlaybackState = "playing" | "paused" | "ended";
+export type QueueItem = {song: string; library?: boolean; title?: string; artist?: string; key?: string};
 export interface MusicPlayer {
   readonly currentPlaybackTime: number;
   readonly currentPlaybackDuration: number;
   authorize(): Promise<MusicAccess>;
   unauthorize(): Promise<void>;
-  /** title and artist let native players fall back to a downloaded copy when offline. */
-  setQueue(options: {song: string; library?: boolean; title?: string; artist?: string}): Promise<unknown>;
+  /** title and artist let native players fall back to a downloaded copy when offline. key identifies the song in snapshots. */
+  setQueue(options: QueueItem): Promise<unknown>;
   play(): Promise<unknown>;
   pause(): Promise<unknown>;
   seekToTime(seconds: number): Promise<unknown>;
-  subscribe(handler: (state: PlaybackState) => void): () => void;
+  /** current: on native players, the key of the song playing, which changes when the player moves on by itself. */
+  subscribe(handler: (state: PlaybackState, current?: string) => void): () => void;
+  /**
+   * Native players only: songs to play after the current one, replacing any queued before. The
+   * player continues through them by itself while the app is suspended (phone locked or app closed).
+   */
+  setUpcoming?(songs: QueueItem[]): Promise<unknown>;
   /** Native players only: songs and playlists downloaded to this device. */
   downloadedLibrary?(): Promise<DownloadedLibrary>;
 }

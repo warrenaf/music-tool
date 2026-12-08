@@ -15,7 +15,7 @@ await writeFile(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }));
 const base = "http://127.0.0.1:31875";
 const web = "https://distillate.example.com";
 const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", "31875"], {
-  windowsHide: true, stdio: "ignore", env: { ...process.env, DISTILLATE_WEB_ORIGIN: web, DISTILLATE_NATIVE_ORIGINS: "https://tauri.localhost",
+  windowsHide: true, stdio: "ignore", env: { ...process.env, ANTHROPIC_API_KEY: "", DISTILLATE_WEB_ORIGIN: web, DISTILLATE_NATIVE_ORIGINS: "https://tauri.localhost",
     DISTILLATE_ACCESS_CODE: "", DISTILLATE_TOKEN_RATE_LIMIT: "3", MUSICKIT_TEAM_ID: "TESTTEAM00", MUSICKIT_KEY_ID: "TESTKEY000", MUSICKIT_KEY_PATH: keyFile }
 });
 try {

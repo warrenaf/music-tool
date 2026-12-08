@@ -1,4 +1,4 @@
-import type { Feedback } from "./curator";
+import type { Feedback, SmartMemory, UpNext } from "./curator";
 import type { RecommendationSettings } from "./recommendation-settings";
 import type { Song } from "./music";
 import type { Resource, SourceCategory } from "./pool";
@@ -11,7 +11,12 @@ export type Session = {
   current?: Song;
   queue: Song[];
   manual: Song[];
+  /** Legacy: requests saved before Up next existed. New requests go to upNext. */
   nextRequest?: string;
+  /** The song that plays after the current one, unless the listener queued songs themselves. */
+  upNext?: UpNext;
+  /** Rules and ratings from Smart mode, used by the local engine. */
+  smart?: SmartMemory;
   mystery?: boolean;
   variability?: number;
 };

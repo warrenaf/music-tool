@@ -3,6 +3,7 @@ import type { RecommendationSettings } from "../lib/recommendation-settings";
 import type { CatalogSetup } from "../lib/sessions";
 import type { Resource } from "../lib/pool";
 import { Icon, PanelTitle } from "./instruments";
+import { SmartToggle, smartHint } from "./smart-toggle";
 
 type Props = {
   mode: "new" | "session";
@@ -40,7 +41,8 @@ export default function ConfigurationPanel(p: Props) {
     </div>
     {tab === "settings" ? showInfo ? <dl className="settings-info">
       {controls.map(({key,label,hint}) => <div key={key}><dt>{label}</dt><dd>{hint}</dd></div>)}
-    </dl> : <div className="recommendation-bars">
+      <div><dt>Smart recommendations</dt><dd>{smartHint}</dd></div>
+    </dl> : <><div className="recommendation-bars">
         {controls.map(({key,label,hint}) => <label className="recommendation-bar" key={key} title={hint}>
           <span>{label}</span>
           <input type="range" min="0" max="1" step="0.01" value={p.settings[key]} disabled={p.busy}
@@ -48,7 +50,7 @@ export default function ConfigurationPanel(p: Props) {
             onChange={event=>p.onSetting(key,event.currentTarget.valueAsNumber)}/>
           <span className="bar-value" aria-hidden="true">{p.settings[key].toFixed(2)}</span>
         </label>)}
-      </div> : <>
+      </div><SmartToggle disabled={p.busy}/></> : <>
       <div className="config-fields">
         <div className="field-group"><span className="micro">Session source</span>
           <div className="source-modes" role="group" aria-label="Session source">

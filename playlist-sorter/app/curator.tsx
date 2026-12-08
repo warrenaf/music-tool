@@ -3,10 +3,10 @@ import { preferences, sessions } from "../lib/storage";
 import type { MusicAccess } from "../lib/music";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AppleError, type MusicPlayer, type Song } from "../lib/music";
+import { AppleError, type MusicPlayer, type QueueItem, type Song } from "../lib/music";
 import { onModelLoading } from "../lib/embeddings";
 import { usingDownloads } from "../lib/downloads";
-import { catalogPool, picks, replayTrack, requestPick, skipFeedback, surprise, type Feedback } from "../lib/curator";
+import { catalogPool, picks, replayTrack, requestPick, skipFeedback, smartStep, surprise, tasteMark, type Feedback } from "../lib/curator";
 import OutputDialog from "./output-dialog";
 import { usePlaylistOutput } from "./use-playlist-output";
 import WritingDrawer from "./writing-drawer";
@@ -23,8 +23,16 @@ import { type CatalogSetup, type SavedSession, type Session, type Snapshot } fro
 import { searchSources, sessionPool, recordingKey, songKey, type SourceCategory, type Resource } from "../lib/pool";
 
 import { defaultSettings } from "../lib/recommendation-settings";
+import { cachedPlan, onSmartStatus, smartPlan } from "../lib/smart";
+import type { SmartPlan } from "../lib/smart-rules";
 
 const starsKey = "sleevenote:stars";
+// Songs handed to the native player after the current one (Up next, queued songs, then local
+// picks), so playback continues for about an hour while iOS has the app suspended.
+const nativeAhead = 15;
+const queueItem = (song: Song): QueueItem => ({song:song.attributes.playParams?.catalogId ?? song.id,
+  library:song.type === "library-songs" && !song.attributes.playParams?.catalogId,
+  title:song.attributes.name, artist:song.attributes.artistName, key:songKey(song)});
 const defaultCatalogSetup: CatalogSetup = {enabled:false, direction:""};
 
 export default function Curator({player, access, onAuthorizationError, onDisconnect, connectionNotice, connectionBusy, nativeConnection, connection}: {
@@ -63,6 +71,16 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   const [requestOpen, setRequestOpen] = useState(false);
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
+  // Tell the listener once when today's smart picks run out; recommendations carry on locally.
+  useEffect(() => {
+    let last = "";
+    return onSmartStatus(({enabled, state}) => {
+      if (enabled && state === "used-up" && last !== state) {
+        setMessage("Today’s smart picks are used up. Recommendations run on your device until tomorrow.");
+      }
+      last = state;
+    });
+  }, []);
   const [playing, setPlaying] = useState(false);
   const [editor, setEditor] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -78,8 +96,22 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   const controller = useRef<AbortController | null>(null);
   const loaded = useRef("");
   const [finished, setFinished] = useState("");
+  // Key of a queued song the native player moved on to by itself, waiting to be caught up with.
+  const [movedTo, setMovedTo] = useState("");
+  const sentAhead = useRef<Song[]>([]);
+  const ahead = useRef<AbortController | null>(null);
   const selectedDirection = (catalogSetup.enabled ? catalogSetup.direction : prompt).trim();
   function commit(next?: Session) { latest.current = next; setSession(next); }
+  // Background work reads the latest settings and stars, not the ones from when it started.
+  const live = useRef({settings, starred, catalog:catalogSetup.enabled});
+  live.current = {settings, starred, catalog:catalogSetup.enabled};
+  // Up next is chosen in the background. calledFor remembers the song during which Smart mode
+  // last called Claude, so automatic work makes at most one call per song.
+  const filling = useRef<AbortController | null>(null);
+  const calledFor = useRef("");
+  function stopFill() { filling.current?.abort(); filling.current = null; }
+  /** What Up next was chosen from: direction, settings and explicit feedback. */
+  const basisOf = (value: Session) => JSON.stringify([value.prompt, live.current.settings, tasteMark(value.feedback, live.current.starred)]);
 
   useEffect(() => {
     function syncFullscreen() {
@@ -127,9 +159,10 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
 
   useEffect(() => {
     if (!player) return;
-    const unsubscribe = player.subscribe(state => {
+    const unsubscribe = player.subscribe((state, current) => {
       if (!loaded.current) return;
-      if (state === "ended") setFinished(loaded.current);
+      if (current && current !== loaded.current) setMovedTo(current);
+      else if (state === "ended") setFinished(loaded.current);
       setPlaying(state === "playing");
     });
     return () => {
@@ -144,8 +177,8 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     const id = songKey(song);
     if (loaded.current !== id) {
       loaded.current = "";
-      await player.setQueue({song: song.attributes.playParams?.catalogId ?? song.id, library:song.type === "library-songs" && !song.attributes.playParams?.catalogId,
-        title:song.attributes.name, artist:song.attributes.artistName});
+      await player.setQueue(queueItem(song));
+      sentAhead.current = [];
       signal.throwIfAborted();
       loaded.current = id;
     }
@@ -179,6 +212,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   }
 
   async function advance(outcome: Feedback["listen"], signal: AbortSignal) {
+    stopFill();
     let old = latest.current;
     if (!old) return;
     const currentTrack = old.current;
@@ -188,14 +222,23 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
       position === index && !following ? {...item, listen: outcome} : item);
     const nextRequest = old.nextRequest;
     if (nextRequest) {
-      const requested = await recommend({...old, feedback, nextRequest:undefined}, signal, {nextRequest});
-      if (requested.current) {
+      // Requests saved before Up next existed are resolved when the song changes.
+      const pick = await requestPick(old.pool, old.seen, nextRequest, feedback, access, signal, settings, starred);
+      signal.throwIfAborted();
+      if (pick) {
         setRequestDraft(previous => previous.trim() === nextRequest ? "" : previous);
-        await switchTrack(requested, signal);
+        await switchTrack(toCurrent({...old, feedback, nextRequest:undefined}, pick, old.queue), signal);
         return;
       }
       old = {...old, nextRequest:undefined};
       setMessage("No eligible track was found for that request.");
+    }
+    // A request plays before songs the listener queued; an automatic Up next plays after them.
+    const upNext = old.upNext;
+    if (upNext?.request) {
+      setRequestDraft(previous => previous.trim() === upNext.request ? "" : previous);
+      await switchTrack(toCurrent({...old, feedback, upNext:undefined}, upNext, old.queue), signal);
+      return;
     }
     if (following && !old.manual.length) {
       await switchTrack({...old, current:following}, signal);
@@ -209,29 +252,44 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
       await switchTrack({...old, current, feedback, seen, manual:remaining}, signal);
       return;
     }
-    const next = await recommend({...old, feedback}, signal);
+    if (upNext) {
+      await switchTrack(toCurrent({...old, feedback, upNext:undefined}, upNext, old.queue), signal);
+      return;
+    }
+    // Nothing chosen yet (skipped within 15 seconds, or Up next couldn't be filled): pick locally
+    // now, without a Claude call, so playback never waits.
+    const choice = await choose({...old, feedback}, signal, {allowCall:false});
+    const next = choice.pick ? toCurrent(choice.session, choice.pick, choice.ranked) : {...choice.session, current:undefined, queue:[]};
     await switchTrack(next, signal);
     if (!next.current) showRecommendationStatus();
   }
 
-  async function recommend(base: Session, signal: AbortSignal, {nextRequest, fromPool = false}: {
-    nextRequest?: string; fromPool?: boolean;
-  } = {}): Promise<Session> {
-    const {pool, seen, feedback} = base;
-    if (nextRequest) {
-      // A request overrides the session's pool and replay settings. See requestPick.
-      const pick = await requestPick(pool, seen, nextRequest, feedback, access, signal, settings, starred);
-      signal.throwIfAborted();
-      if (!pick) return {...base, current:undefined};
-      const current = {...pick.song};
-      return {...base, current, seen:new Set(seen).add(songKey(current)), feedback:[...feedback, {song:current, vibe:pick.vibe}]};
-    }
+  type Pick = {song: Song; vibe?: string; rating?: number; note?: string};
+  function toCurrent(base: Session, pick: Pick, queue: Song[]): Session {
+    const current = {...pick.song};
+    return {...base, current, seen:new Set(base.seen).add(songKey(current)), queue,
+      feedback:[...base.feedback, {song:current, vibe:pick.vibe, rating:pick.rating, note:pick.note}]};
+  }
+
+  /**
+   * Chooses the next song for a session without playing it. Smart mode brings the session's
+   * rules and ratings up to date first (one Claude call at most, and only with allowCall).
+   */
+  async function choose(base: Session, signal: AbortSignal, {allowCall, fromPool = false}: {allowCall: boolean; fromPool?: boolean}) {
+    const {settings, starred, catalog} = live.current;
+    const step = await smartStep({prompt:base.prompt, pool:base.pool, seen:base.seen, history:base.feedback, starred, settings,
+      memory:base.smart, allowCall, expand:catalog, access, signal});
+    signal.throwIfAborted();
+    if (step.called && base.current) calledFor.current = songKey(base.current);
+    const session: Session = {...base, pool:step.pool, smart:step.memory};
+    const memory = step.memory;
+    const {pool, seen, feedback} = session;
     const instructions = base.prompt;
     const outside = fromPool ? 0 : settings.outside;
     const replay = fromPool ? 0 : settings.replay;
     const repeat = replay > 0 && Math.random() < replay ? replayTrack(feedback, pool, settings, starred) : undefined;
-    const discover = () => surprise(pool, seen, instructions, feedback, base.queue, access, signal, settings, starred);
-    const fresh = () => picks(pool, seen, instructions, feedback, signal, settings, starred, pool);
+    const discover = () => surprise(pool, seen, instructions, feedback, base.queue, access, signal, settings, starred, false, memory);
+    const fresh = () => picks(pool, seen, instructions, feedback, signal, settings, starred, pool, false, memory);
     const playOutside = !repeat && replay < 1 && outside > 0 && Math.random() < outside;
     let ranked: Awaited<ReturnType<typeof picks>> = [];
     let pick = repeat;
@@ -244,11 +302,153 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
       if (!pick && !playOutside && outside > 0) pick = await discover();
     }
     signal.throwIfAborted();
-    if (!pick) return {...base, current:undefined, queue:[]};
-    const current = {...pick.song};
-    const entry = {song:current, vibe:pick.vibe, rating:repeat?.rating, note:repeat?.note};
-    return {...base, current, seen:new Set(seen).add(songKey(current)), feedback:[...feedback, entry],
-      queue:ranked.map(item => item.song)};
+    const chosen: Pick | undefined = pick && {song:pick.song, vibe:pick.vibe, rating:repeat?.rating, note:repeat?.note};
+    return {session, pick:chosen, ranked:ranked.map(item => item.song)};
+  }
+
+  /** Chooses Up next in the background. Changes made meanwhile are kept; only Up next, the pool and Smart memory are added. */
+  async function fillUpNext(allowCall: boolean) {
+    const base = latest.current;
+    if (!base?.current || base.upNext || filling.current) return;
+    const control = new AbortController();
+    filling.current = control;
+    try {
+      const basis = basisOf(base);
+      const choice = await choose(base, control.signal, {allowCall});
+      const now = latest.current;
+      if (control.signal.aborted || !now || now.current !== base.current || now.upNext) return;
+      commit({...now, pool:choice.session.pool, smart:choice.session.smart, queue:choice.ranked,
+        upNext:choice.pick && {song:choice.pick.song, vibe:choice.pick.vibe, basis}});
+    } catch { /* The next song is then chosen locally when this one ends. */ }
+    finally { if (filling.current === control) filling.current = null; }
+  }
+
+  // Up next is filled once the current song has played 15 seconds, so skipping through songs
+  // makes no Claude calls; the first song that keeps playing makes at most one.
+  useEffect(() => {
+    const current = session?.current;
+    if (!player || !current || session.upNext || busy) return;
+    const key = songKey(current);
+    const timer = setInterval(() => {
+      if (filling.current || controller.current || loaded.current !== key || !(player.currentPlaybackTime >= 15)) return;
+      clearInterval(timer);
+      void fillUpNext(calledFor.current !== key);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [player, session?.current, session?.upNext, busy]);
+
+  /** The songs that play after the current one, in order: a request, songs the listener queued, then automatic Up next. */
+  function headOf(value: Session) {
+    const up = value.upNext;
+    return [...(up?.request ? [up.song] : []), ...value.manual, ...(up && !up.request ? [up.song] : [])];
+  }
+
+  /**
+   * Native players keep playing on their own while the app is suspended. Hand them the songs
+   * that follow: the visible ones first, then local picks (no Claude calls) that continue the
+   * session from its rules and feedback.
+   */
+  async function sendAhead() {
+    const base = latest.current;
+    if (!player?.setUpcoming || !base?.current || loaded.current !== songKey(base.current)) return;
+    ahead.current?.abort();
+    const control = new AbortController();
+    ahead.current = control;
+    try {
+      const head = headOf(base);
+      let simulated: Session = {...base, upNext:undefined, manual:[], seen:new Set([...base.seen, ...head.map(songKey)]),
+        feedback:[...base.feedback, ...head.map(song => ({song, listen:"completed" as const}))]};
+      const extra: Song[] = [];
+      while (head.length + extra.length < nativeAhead) {
+        const choice = await choose(simulated, control.signal, {allowCall:false});
+        if (!choice.pick) break;
+        const song = choice.pick.song;
+        extra.push(song);
+        simulated = {...choice.session, seen:new Set(choice.session.seen).add(songKey(song)),
+          feedback:[...choice.session.feedback, {song, vibe:choice.pick.vibe, listen:"completed"}]};
+      }
+      const songs = [...head, ...extra];
+      if (control.signal.aborted || latest.current?.current !== base.current) return;
+      await player.setUpcoming(songs.map(queueItem));
+      if (!control.signal.aborted && latest.current?.current === base.current) sentAhead.current = songs;
+    } catch { /* Playback continues; the app picks the next song when it's active. */ }
+    finally { if (ahead.current === control) ahead.current = null; }
+  }
+  const aheadBasis = session?.current ? songKey(session.current) + "|" + headOf(session).map(songKey).join(",") + "|" + basisOf(session) : "";
+  useEffect(() => {
+    if (!player?.setUpcoming || !aheadBasis || busy) return;
+    const timer = setTimeout(() => void sendAhead(), 1500);
+    return () => clearTimeout(timer);
+  }, [player, aheadBasis, busy]);
+
+  /**
+   * The native player moved on by itself, usually while the phone was locked. Record the songs
+   * that played in the meantime and make the one playing now current, without restarting it.
+   */
+  function catchUp(key: string) {
+    const old = latest.current;
+    const list = sentAhead.current;
+    const index = list.findIndex(song => songKey(song) === key);
+    if (!old?.current || index < 0) return;
+    stopFill();
+    ahead.current?.abort();
+    const played = list.slice(0, index);
+    const target = list[index];
+    const last = old.feedback.length - 1;
+    const queued = new Set(old.manual.map(songKey));
+    const entry = (song: Song): Feedback => ({song, listen:"completed", queued:queued.has(songKey(song)) || undefined,
+      vibe:old.upNext && songKey(old.upNext.song) === songKey(song) ? old.upNext.vibe : undefined});
+    const feedback = [...old.feedback.map((item, position) => position === last && item.song === old.current ? {...item, listen:"completed" as const} : item),
+      ...played.map(entry), {...entry(target), listen:undefined}];
+    const consumed = new Set([...played, target].map(songKey));
+    const request = old.upNext?.request && consumed.has(songKey(old.upNext.song)) ? old.upNext.request : undefined;
+    if (request) setRequestDraft(previous => previous.trim() === request ? "" : previous);
+    sentAhead.current = list.slice(index + 1);
+    loaded.current = key;
+    resumePosition.current = 0;
+    setFinished("");
+    commit({...old, current:target, feedback, seen:new Set([...old.seen, ...consumed]),
+      manual:old.manual.filter(song => !consumed.has(songKey(song))),
+      upNext:old.upNext && consumed.has(songKey(old.upNext.song)) ? undefined : old.upNext});
+    if (played.length) setMessage(`${played.length + 1} songs played while the app was in the background.`);
+  }
+  useEffect(() => {
+    if (!movedTo || busy) return;
+    setMovedTo("");
+    catchUp(movedTo);
+  }, [movedTo, busy]);
+
+  /**
+   * Refresh up next. With no changes since it was chosen, the next best candidate takes its place
+   * without a Claude call. After rating, notes, stars, skips or settings changes, it's chosen again
+   * from scratch, which may make one call.
+   */
+  function refreshUpNext() {
+    const base = latest.current;
+    if (!base?.current) return;
+    stopFill();
+    void run("Refreshing up next…", async signal => {
+      const previous = base.upNext;
+      const basis = basisOf(base);
+      const unchanged = !!previous && previous.basis === basis;
+      // A passed-over song isn't offered again in this session.
+      const seen = unchanged && previous ? new Set(base.seen).add(songKey(previous.song)) : base.seen;
+      if (previous?.request) {
+        const pick = await requestPick(base.pool, seen, previous.request, base.feedback, access, signal, settings, starred);
+        signal.throwIfAborted();
+        const now = latest.current!;
+        commit({...now, seen, upNext:pick && {song:pick.song, vibe:pick.vibe, request:previous.request, basis}});
+        setMessage(pick ? "Up next: another match for your request." : "No other track was found for that request.");
+        return;
+      }
+      const choice = await choose({...base, seen, upNext:undefined}, signal,
+        {allowCall:!unchanged || calledFor.current !== songKey(base.current!)});
+      const now = latest.current!;
+      commit({...now, seen, pool:choice.session.pool, smart:choice.session.smart, queue:choice.ranked,
+        upNext:choice.pick && {song:choice.pick.song, vibe:choice.pick.vibe, basis:basisOf(now)}});
+      setMessage(!choice.pick ? "No other track is available for Up next." :
+        unchanged ? "Up next: the next best match." : "Up next now reflects your latest changes.");
+    });
   }
 
   function showRecommendationStatus() {
@@ -272,9 +472,9 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     }
   }, [finished, busy, outputPicker, queueOpen, editor, requestOpen, sessionDialog]);
 
-  async function configuredPool(signal: AbortSignal) {
+  async function configuredPool(signal: AbortSignal, plan?: SmartPlan) {
     if (!catalogSetup.enabled) return sessionPool(sources, access, signal);
-    const pool = await catalogPool(selectedDirection, access, signal);
+    const pool = await catalogPool(selectedDirection, access, signal, plan);
     if (!pool.length) throw Error(usingDownloads() ? "No downloaded songs were found on this device." :
       "No Apple Music songs matched your direction. Try a genre, artist, or song name.");
     return pool;
@@ -290,14 +490,20 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     const status = usingDownloads() ? "Choosing from your downloaded music…" :
       catalogSetup.enabled ? "Searching Apple Music and choosing tracks…" : "Building your pool and choosing tracks…";
     void run(status, async signal => {
-      const pool = await configuredPool(signal);
+      // Smart mode plans a new direction once (one Claude call, or none when cached). The first
+      // song is then chosen locally from the plan; Claude next rates songs while it plays.
+      const planned = !!cachedPlan(selectedDirection);
+      const plan = usingDownloads() ? undefined : await smartPlan(selectedDirection, signal);
+      const pool = await configuredPool(signal, plan);
       if (!pool.length && settings.outside < 1) {
         throw Error(usingDownloads() ? "None of these sources' songs are downloaded. Choose another source or reconnect to the internet." :
           "These sources contain no songs. Choose another source.");
       }
-      const next = await recommend({pool, prompt:selectedDirection, seen:new Set(), feedback:[], queue:[], manual:[]},
-        signal, {fromPool:catalogSetup.enabled});
+      const choice = await choose({pool, prompt:selectedDirection, seen:new Set(), feedback:[], queue:[], manual:[]},
+        signal, {allowCall:false, fromPool:catalogSetup.enabled});
+      const next = choice.pick ? toCurrent(choice.session, choice.pick, choice.ranked) : {...choice.session, current:undefined, queue:[]};
       await switchTrack(next, signal, false);
+      calledFor.current = plan && !planned && next.current ? songKey(next.current) : "";
       savedId.current = undefined;
       lastSaved.current = undefined;
       setTitle(undefined);
@@ -311,11 +517,17 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
 
   function refresh() {
     if (!session) return;
+    stopFill();
     void run("Refreshing session…", async signal => {
-      const pool = await configuredPool(signal);
+      const planned = !!cachedPlan(selectedDirection);
+      const plan = usingDownloads() ? undefined : await smartPlan(selectedDirection, signal);
+      if (plan && !planned && session.current) calledFor.current = songKey(session.current);
+      const pool = await configuredPool(signal, plan);
       if (!pool.length) throw Error("These sources contain no songs. Choose another source.");
       signal.throwIfAborted();
-      commit({...session, pool, prompt:selectedDirection, queue:[]});
+      // A request keeps its place; an automatic Up next is chosen again from the refreshed session.
+      const now = latest.current ?? session;
+      commit({...now, pool, prompt:selectedDirection, queue:[], upNext:now.upNext?.request ? now.upNext : undefined});
       if (!session.current) await advance(undefined, signal);
       else setMessage("Session refreshed.");
     });
@@ -353,6 +565,9 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   }
 
   async function leaveSession(signal: AbortSignal) {
+    stopFill();
+    ahead.current?.abort();
+    sentAhead.current = [];
     if (workspace.current && document.fullscreenElement === workspace.current) await document.exitFullscreen();
     await switchTrack(undefined, signal, false);
     setFullscreen(undefined);
@@ -423,7 +638,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
       const catalog = snapshot.catalogSetup;
       const restoredCatalog = catalog ? {enabled:catalog.enabled, direction:catalog.direction.trim() || catalog.selection?.query || ""} : defaultCatalogSetup;
       setCatalogSetup(restoredCatalog);
-      setRequestDraft(snapshot.session.nextRequest ?? "");
+      setRequestDraft(snapshot.session.upNext?.request ?? snapshot.session.nextRequest ?? "");
       setTitle(title);
       const prior = snapshot.settings;
       const legacyVariability = prior?.variability ?? (snapshot.draftVariability ?? snapshot.session.variability ?? 50) / 100;
@@ -442,17 +657,16 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     });
   }
 
-  function revise(change: Pick<Feedback, "rating" | "note">) {
-    if (!session) return;
-    void run("Updating your queue…", async signal => {
-      const currentKey = session.current && recordingKey(session.current);
-      const feedback = session.feedback.map(item => recordingKey(item.song) === currentKey ? {...item, ...change} : item);
-      const queue = await picks(session.pool, session.seen, session.prompt, feedback, signal, settings, starred);
-      signal.throwIfAborted();
-      commit({...session, feedback, queue:queue.map(pick => pick.song)});
-      setEditor(false);
-      if (change?.note) setMessage("Feedback submitted.");
-    });
+  // Ratings and notes are saved straight away and never call Claude. They shape the song after
+  // Up next, or Up next itself when the listener refreshes it.
+  function revise(change: {rating?: number; note?: string}) {
+    const current = latest.current;
+    if (!current) return;
+    const currentKey = current.current && recordingKey(current.current);
+    const feedback = current.feedback.map(item => recordingKey(item.song) === currentKey ? {...item, ...change} : item);
+    commit({...current, feedback});
+    setEditor(false);
+    if (change.note) setMessage("Feedback submitted.");
   }
 
   function toggleStar(track: Song) {
@@ -465,27 +679,43 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     catch { /* Keep the selection in memory if browser storage is unavailable. */ }
   }
 
+  // A request is resolved as soon as it's sent and becomes Up next, so the listener sees the song.
   function requestNextSong(text: string) {
     const current = latest.current;
     const instructions = text.trim();
     if (!current || controller.current || !instructions) return;
-    commit({...current, nextRequest:instructions});
+    stopFill();
     setRequestDraft(instructions);
     setRequestOpen(false);
-    setMessage("Request queued for the next song.");
-    if (!current.current) void run("Finding a song for your request…", signal=>advance(undefined, signal));
+    void run("Finding a song for your request…", async signal => {
+      const pick = await requestPick(current.pool, current.seen, instructions, current.feedback, access, signal, settings, starred);
+      signal.throwIfAborted();
+      if (!pick) {
+        setMessage("No eligible track was found for that request.");
+        return;
+      }
+      const now = latest.current ?? current;
+      commit({...now, nextRequest:undefined, upNext:{song:pick.song, vibe:pick.vibe, request:instructions, basis:basisOf(now)}});
+      setMessage("Request queued for the next song.");
+      if (!now.current) await advance(undefined, signal);
+    });
   }
 
   function clearNextRequest() {
     const current = latest.current;
     if (!current || controller.current) return;
-    commit({...current, nextRequest:undefined});
+    commit({...current, nextRequest:undefined, upNext:current.upNext?.request ? undefined : current.upNext});
     setRequestDraft("");
     setRequestOpen(false);
     setMessage("Next-song request cleared.");
   }
 
   const disabled = !!busy || !!outputPicker || queueOpen;
+  const pendingRequest = session?.upNext?.request ?? session?.nextRequest;
+  const queuedNext = session?.upNext?.request ? undefined : session?.manual[0];
+  const upNext = queuedNext ?? session?.upNext?.song;
+  const upNextNote = queuedNext ? "Queued by you" : session?.upNext?.request ? "For your request" :
+    session?.upNext && session.upNext.basis !== basisOf(session) ? "Chosen before your latest changes. Refresh to apply them now." : "";
 
   const feedback = session?.feedback.find(item => item.song === track);
   const rating = feedback?.rating;
@@ -561,7 +791,8 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
         }}
         onAdd={()=>{setMessage(""); playlist.addCurrent();}}
         onRate={n=>revise({rating:n})} onNote={()=>{setMessage(""); setEditor(true);}} onQueue={()=>{setMessage(""); setQueueOpen(true);}}
-        onRequest={()=>{setMessage(""); setRequestOpen(true);}}/>
+        onRequest={()=>{setMessage(""); setRequestOpen(true);}}
+        upNext={upNext} upNextNote={upNextNote} onRefreshUpNext={refreshUpNext}/>
       {configuration}
       <section className="panel management" aria-label="Session management">
         <div className="mobile-connection">{connection}{destination}</div>
@@ -571,8 +802,8 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
         }}>
           <div className="request-header">
             <label className="micro" htmlFor="next-request"><Icon name="music" size={14}/>Next-song request</label>
-            {session?.nextRequest && <button type="button" className="quiet" aria-label="Clear next-song request"
-              title={session.nextRequest} disabled={disabled} onClick={clearNextRequest}>Clear request</button>}
+            {pendingRequest && <button type="button" className="quiet" aria-label="Clear next-song request"
+              title={pendingRequest} disabled={disabled} onClick={clearNextRequest}>Clear request</button>}
           </div>
           <div className="request-fields">
             <input id="next-request" type="text" maxLength={300} placeholder="Try a mellow song with piano"
@@ -605,9 +836,9 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
         });
       }}/>}
     {session && requestOpen && <WritingDrawer title="Request next song" label="Next-song request"
-      initial={requestDraft || session.nextRequest || ""} busy={!!busy} message={busy}
+      initial={requestDraft || pendingRequest || ""} busy={!!busy} message={busy}
       submitLabel="Request" limit={300} onClose={()=>setRequestOpen(false)} onSubmit={requestNextSong}
-      extraAction={session.nextRequest && <button type="button" className="quiet" disabled={!!busy} onClick={clearNextRequest}>Clear request</button>}/>}
+      extraAction={pendingRequest && <button type="button" className="quiet" disabled={!!busy} onClick={clearNextRequest}>Clear request</button>}/>}
     {editor && <WritingDrawer title="Rating note" label="Why did you give this rating?" initial={feedback?.note ?? ""}
       busy={!!busy} message={busy || message} submitLabel="Submit feedback" limit={500}
       onClose={()=>setEditor(false)} onSubmit={note=>revise({note})}/>}

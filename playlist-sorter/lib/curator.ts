@@ -4,8 +4,49 @@ import { defaultSettings, type RecommendationSettings } from "./recommendation-s
 import type { Song } from "./music";
 import { mixVibes, normalize, repeatRules, songGenres } from "./variety";
 import { recordingKey, searchCatalogSongs, searchStyleSongs, songKey } from "./pool";
+import { usingDownloads } from "./downloads";
+import { cachedPlan, smartPlan, smartReady, smartUpdate } from "./smart";
+import { indexRules, ruleScore, type SessionRules, type SmartPlan } from "./smart-rules";
 
 export type Feedback = { song: Song; rating?: number; note?: string; queued?: boolean; vibe?: string; listen?: "completed" | "skipped" };
+
+/** What Claude has taught the local engine about the session's direction. Saved with the session. */
+export type SmartMemory = {
+  /** The direction these rules and ratings belong to. A new direction starts over. */
+  direction: string;
+  rules: SessionRules;
+  /** Claude's 0–10 fit ratings, by recording. */
+  ratings: Record<string, number>;
+  /** The listener's explicit feedback when Claude last saw it (see tasteMark). */
+  mark: string;
+  /** Rule searches already run, so the backlog moves on. */
+  used: string[];
+};
+/** The song chosen to play next, shown to the listener before it plays. */
+export type UpNext = {song: Song; vibe?: string; request?: string; basis: string};
+
+/**
+ * The listener's explicit feedback: ratings, notes, skips and stars. Songs played to the end
+ * aren't included, so letting a session play never by itself calls for new rules.
+ */
+export function tasteMark(history: Feedback[], starred: ReadonlySet<string>) {
+  return history.flatMap(item => {
+    const key = recordingKey(item.song);
+    const star = starred.has(key);
+    return item.rating !== undefined || item.note || item.listen === "skipped" || star
+      ? [[key, item.rating ?? "", item.note ?? "", item.listen === "skipped" ? "s" : "", star ? "*" : ""].join("\t")] : [];
+  }).join("\n");
+}
+
+/** The session so far, as Claude reads it. */
+function historyLines(history: Feedback[], starred: ReadonlySet<string>) {
+  return history.slice(-20).map(item => {
+    const details = [item.rating !== undefined ? "rated " + item.rating + "/10" : "",
+      item.note ? "note: " + item.note.slice(0, 200) : "", item.listen ?? "", item.queued ? "chosen by the listener" : "",
+      starred.has(recordingKey(item.song)) ? "starred" : ""].filter(Boolean);
+    return item.song.attributes.name + " – " + item.song.attributes.artistName + (details.length ? " | " + details.join(", ") : "");
+  });
+}
 
 export function skipFeedback(playhead: number, duration: number): Feedback["listen"] {
   const remaining = duration - playhead;
@@ -53,7 +94,7 @@ export function parseRequest(text: string) {
   return {term, style};
 }
 
-export function catalogPool(direction: string, access: MusicAccess | null, signal: AbortSignal) {
+export async function catalogPool(direction: string, access: MusicAccess | null, signal: AbortSignal, plan?: SmartPlan) {
   const [positive] = direction.split(/\b(?:but avoid|avoid|without|exclude|no)\s+/i);
   const examples = [...positive.matchAll(/\(([^()]+)\)|"([^"]+)"/g)]
     .flatMap(([, list, title]) => title ? [title] : list.split(/[,;]/));
@@ -70,10 +111,20 @@ export function catalogPool(direction: string, access: MusicAccess | null, signa
     if (key) unique.set(key, term);
   }
   const terms = [...unique.values()].slice(0, 6);
-  return searchCatalogSongs(terms.length ? terms : ["music"], access, signal);
+  // Smart mode searches for the artists and songs Claude suggests, plus Apple's mood playlists.
+  // The direction's own words still run, so a plan can only add songs.
+  if (!plan || usingDownloads()) return searchCatalogSongs(terms.length ? terms : ["music"], access, signal);
+  const [songs, ...playlists] = await Promise.all([
+    searchCatalogSongs([...plan.rules.searches.slice(0, 8), ...terms.slice(0, 2)], access, signal),
+    ...plan.playlists.slice(0, 2).map(term => searchStyleSongs(term, access, signal).catch(error => {
+      if (signal.aborted) throw error;
+      return [] as Song[];
+    }))
+  ]);
+  return [...new Map([...songs, ...playlists.flat()].map(song => [songKey(song), song])).values()];
 }
 
-export async function picks(songs: Song[], seen: Set<string>, prompt: string, history: Feedback[], signal: AbortSignal, settings = defaultSettings, starred: ReadonlySet<string> = new Set(), referencePool = songs, oneOff = false) {
+export async function picks(songs: Song[], seen: Set<string>, prompt: string, history: Feedback[], signal: AbortSignal, settings = defaultSettings, starred: ReadonlySet<string> = new Set(), referencePool = songs, oneOff = false, memory?: Pick<SmartMemory, "rules" | "ratings">, limit = 3) {
   const {energy, artistVariability, genreVariability} = settings;
   const recent = history.slice(-16);
   const anchors = [...new Map([...referencePool, ...history.map(item => item.song)].map(song =>
@@ -97,6 +148,11 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
   }
 
   const words = normalize(positive).split(" ").filter(word => word.length > 3);
+  // Session rules and Claude's ratings, when there are any, steer every pick. They cost nothing
+  // to follow, so they apply offline and after the daily allowance is used up.
+  const sessionRules = memory?.rules;
+  const ruleIndex = indexRules(sessionRules);
+  const ratings = memory?.ratings ?? {};
   const requestedTrack = oneOff ? normalize(searchPhrase(positive)) : "";
   const playedRecordings = new Set(history.map(item => recordingKey(item.song)));
   let candidates = songs.filter(song => !seen.has(songKey(song)) && !playedRecordings.has(recordingKey(song))).map(song => {
@@ -109,7 +165,13 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
     const affinities = vibes.map(vibe => (vibe.artists.has(artist) ? 2 : 0)
       + (genres.some(genre => vibe.genres.has(genre)) ? 1 : 0));
     const genre = genres[0];
-    return {song, artist, genre, affinities, lexical, exact, sample:Math.random(),
+    const year = Number(song.attributes.releaseDate?.slice(0, 4)) || undefined;
+    const ruled = ruleScore(ruleIndex, {artist:song.attributes.artistName, genres:song.attributes.genreNames ?? [], year,
+      title:song.attributes.name, album:song.attributes.albumName});
+    const rating = ratings[recordingKey(song)];
+    // A rating replaces the rules' guess for that song: Claude judged the recording itself.
+    const guided = rating === undefined ? ruled : (rating - 5) * 0.45 + ruled * 0.3;
+    return {song, artist, genre, affinities, lexical, exact, guided, sample:Math.random(),
       artistRepeat:repeatPressure(artistHistory.get(artist)),
       genreRepeat:genre ? repeatPressure(genreHistory.get(genre)) : 0};
   });
@@ -151,13 +213,16 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
     "fast tempo, uptempo dance, fast punk, drum and bass, presto, rapid driving beat",
   ];
   const directionTexts = [...instructions, ...vibes.map(vibe => vibe.text)];
+  // The rules' descriptions of songs that fit and don't fit are embedded like the direction.
+  const fits = sessionRules?.fits ?? [], misfits = sessionRules?.misfits ?? [];
+  const planTexts = [...fits, ...misfits];
   const contextTexts = [...directionTexts, ...recent.map(item => describe(item.song)), ...notes.map(note => note.text),
-    ...anchors.map(describe), ...tempoAnchors];
+    ...anchors.map(describe), ...planTexts, ...tempoAnchors];
   const budget = 80 - contextTexts.length;
   const shortlist = new Set<typeof candidates[number]>();
   const artistLimit = new Map<string, number>();
   const lexicalScore = (item: typeof candidates[number]) =>
-    Number(item.exact) * 5 + item.lexical * 0.18 + item.sample * 0.35 - varietyPenalty(item);
+    Number(item.exact) * 5 + item.lexical * 0.18 + item.guided * 0.6 + item.sample * 0.35 - varietyPenalty(item);
   function take(ordered: typeof candidates, count: number, cap: number) {
     let added = 0;
     for (const item of ordered) {
@@ -183,6 +248,7 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
   const historyOffset = instructions.length + vibes.length;
   const noteOffset = historyOffset + recent.length;
   const starOffset = noteOffset + notes.length;
+  const planOffset = starOffset + anchors.length;
   const [slow, fast] = vectors.slice(contextTexts.length - tempoAnchors.length, contextTexts.length);
   // The target is uniform across the full tempo range at the midpoint and fixed at either end.
   const tempoRadius = Math.min(energy, 1 - energy);
@@ -197,6 +263,9 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
     const vibe = vibes[vibeIndex]?.label;
     let score = similarity(vector, vectors[0]) * (oneOff ? 3 : 1) + (vibeScores[vibeIndex] ?? 0) * 0.6 + Number(exact) * 8;
     if (avoid.length) score -= similarity(vector, vectors[1]) * 0.85;
+    if (fits.length) score += Math.max(...fits.map((_, j) => similarity(vector, vectors[planOffset + j]))) * (oneOff ? 1.5 : 0.9);
+    if (misfits.length) score -= Math.max(...misfits.map((_, j) => similarity(vector, vectors[planOffset + fits.length + j]))) * 0.6;
+    score += candidate.guided;
     score -= varietyPenalty(candidate);
     let adjustment = 0;
     recent.forEach((item, j) => {
@@ -222,23 +291,29 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
   });
   const rotateVibes = !oneOff && (rules.genre || genreVariability >= 0.5);
   return ranked.sort((a,b) => (strictTempo ? a.tempoBand - b.tempoBand : 0)
-    || (rotateVibes ? a.lastVibeIndex - b.lastVibeIndex : 0) || b.score - a.score).slice(0,3);
+    || (rotateVibes ? a.lastVibeIndex - b.lastVibeIndex : 0) || b.score - a.score).slice(0, limit);
 }
 
-export async function surprise(pool: Song[], seen: Set<string>, prompt: string, history: Feedback[], seeds: Song[], access: MusicAccess | null, signal: AbortSignal, settings: RecommendationSettings, starred: ReadonlySet<string>, oneOff = false) {
+export async function surprise(pool: Song[], seen: Set<string>, prompt: string, history: Feedback[], seeds: Song[], access: MusicAccess | null, signal: AbortSignal, settings: RecommendationSettings, starred: ReadonlySet<string>, oneOff = false, memory?: SmartMemory) {
   const favorites = history.filter(item => starred.has(recordingKey(item.song)) || weight(item) > 0).sort((a,b) => Number(starred.has(recordingKey(b.song))) - Number(starred.has(recordingKey(a.song))) || weight(b) - weight(a)).map(item => item.song);
   const anchors = [...favorites, ...seeds];
   const queryText = oneOff ? searchPhrase(prompt) : prompt;
   const terms = new Set([queryText.slice(0,100), ...anchors.slice(0,3).map(song => song.attributes.artistName),
     ...anchors.slice(0,3).flatMap(song => song.attributes.genreNames ?? [])]);
-  const results = await searchCatalogSongs([...terms].filter(Boolean).slice(0,7), access, signal);
+  // Session rules add a few of their searches and favored artists, chosen at random so discovery varies.
+  const rules = usingDownloads() ? undefined : memory?.rules;
+  const shuffled = (values: string[]) => values.map(value => ({value, order:Math.random()}))
+    .sort((a,b) => a.order - b.order).map(item => item.value);
+  const planned = rules ? [...shuffled(rules.searches).slice(0,3),
+    ...shuffled(rules.artists.filter(item => item.weight > 0).map(item => item.name)).slice(0,2)] : [];
+  const results = await searchCatalogSongs([...planned, ...[...terms].filter(Boolean).slice(0, rules ? 3 : 7)], access, signal);
   const ids = new Set([...seen, ...pool.map(songKey)]);
   const recordings = new Set([...pool, ...history.map(item => item.song), ...seeds].map(recordingKey));
   const outside = new Map<string, Song>();
   for (const song of results) {
     if (!ids.has(songKey(song)) && !recordings.has(recordingKey(song))) outside.set(songKey(song), song);
   }
-  const [pick] = await picks([...outside.values()], seen, prompt, history, signal, settings, starred, pool, oneOff);
+  const [pick] = await picks([...outside.values()], seen, prompt, history, signal, settings, starred, pool, oneOff, memory);
   return pick;
 }
 
@@ -263,14 +338,20 @@ export function replayTrack(history: Feedback[], pool: Song[], settings: Recomme
  * (the downloaded library when offline). Session pool and replay settings don't apply. */
 export async function requestPick(pool: Song[], seen: Set<string>, text: string, history: Feedback[], access: MusicAccess | null, signal: AbortSignal, settings: RecommendationSettings, starred: ReadonlySet<string>) {
   const {term, style} = parseRequest(text);
-  const [inside] = await picks(pool, seen, term, history, signal, settings, starred, pool, true);
+  // A specific song needs no Claude call. A style request gets its own plan (one call, cached per
+  // style), whose rules steer this pick only; the session's own rules are left alone.
+  const plan = style && !usingDownloads() ? await smartPlan(term, signal) : undefined;
+  const memory = plan && {rules:plan.rules, ratings:{}};
+  const [inside] = await picks(pool, seen, term, history, signal, settings, starred, pool, true, memory);
   let outside: typeof inside | undefined;
   try {
-    const found = style ? await searchStyleSongs(term, access, signal) : await searchCatalogSongs([searchPhrase(term)], access, signal);
+    const found = !style ? await searchCatalogSongs([searchPhrase(term)], access, signal) : plan
+      ? (await Promise.all([searchStyleSongs(term, access, signal), searchCatalogSongs(plan.rules.searches.slice(0, 6), access, signal)])).flat()
+      : await searchStyleSongs(term, access, signal);
     const ids = new Set([...seen, ...pool.map(songKey)]);
     const recordings = new Set([...pool, ...history.map(item => item.song)].map(recordingKey));
     const candidates = found.filter(song => !ids.has(songKey(song)) && !recordings.has(recordingKey(song)));
-    [outside] = await picks(candidates, seen, term, history, signal, settings, starred, pool, true);
+    [outside] = await picks(candidates, seen, term, history, signal, settings, starred, pool, true, memory);
   } catch (error) {
     if (signal.aborted) throw error;
   }
@@ -281,4 +362,58 @@ export async function requestPick(pool: Song[], seen: Set<string>, text: string,
     return normalize([...(inside.song.attributes.genreNames ?? []), inside.song.attributes.artistName].join(" ")).includes(key) ? inside : outside;
   }
   return inside.score >= outside.score ? inside : outside;
+}
+
+/**
+ * Brings the session's Smart memory up to date before a pick. With allowCall, it makes at most
+ * one Claude call, and only when needed:
+ * - no rules yet for this direction: a plan;
+ * - the listener gave feedback since Claude last looked, or fewer than 8 well-rated songs are left
+ *   to play: an update, which rates up to 24 unrated candidates and revises the rules.
+ * Otherwise, and whenever Smart mode can't answer, the existing rules and ratings carry on locally.
+ * expand adds songs from the rules' search backlog to the pool (sessions without fixed sources).
+ */
+export async function smartStep({prompt, pool, seen, history, starred, settings, memory, allowCall, expand, access, signal}: {
+  prompt: string; pool: Song[]; seen: Set<string>; history: Feedback[]; starred: ReadonlySet<string>;
+  settings: RecommendationSettings; memory?: SmartMemory; allowCall: boolean; expand: boolean;
+  access: MusicAccess | null; signal: AbortSignal;
+}): Promise<{memory?: SmartMemory; pool: Song[]; called: boolean}> {
+  const mark = tasteMark(history, starred);
+  let current = memory?.direction === prompt ? memory : undefined;
+  if (!current) {
+    const cached = cachedPlan(prompt);
+    const plan = cached ?? (allowCall ? await smartPlan(prompt, signal) : undefined);
+    if (!plan) return {pool, called:false};
+    current = {direction:prompt, rules:plan.rules, ratings:{}, mark, used:[]};
+    if (!cached) return {memory:current, pool, called:true};
+  }
+  if (!allowCall || !smartReady() || usingDownloads()) return {memory:current, pool, called:false};
+  const played = new Set(history.map(item => recordingKey(item.song)));
+  const unplayed = (song: Song) => !seen.has(songKey(song)) && !played.has(recordingKey(song));
+  const wellRated = pool.filter(song => unplayed(song) && (current.ratings[recordingKey(song)] ?? 0) >= 5).length;
+  const changed = mark !== current.mark;
+  if (!changed && wellRated >= 8) return {memory:current, pool, called:false};
+
+  let used = current.used;
+  if (expand && wellRated < 8) {
+    // Run the next few searches from the rules' backlog to bring in songs not yet rated.
+    const fresh = current.rules.searches.filter(term => !used.includes(normalize(term))).slice(0, 3);
+    if (fresh.length) {
+      used = [...used, ...fresh.map(normalize)];
+      const found = await searchCatalogSongs(fresh, access, signal).catch(error => {
+        if (signal.aborted) throw error;
+        return [] as Song[];
+      });
+      pool = [...new Map([...pool, ...found].map(song => [songKey(song), song])).values()];
+    }
+  }
+  // Claude rates the songs the local engine likes best among those it hasn't rated yet.
+  const local = await picks(pool, seen, prompt, history, signal, settings, starred, pool, false, current, 60);
+  const unrated = local.map(item => item.song).filter(song => current.ratings[recordingKey(song)] === undefined).slice(0, 24);
+  if (!unrated.length && !changed) return {memory:{...current, used}, pool, called:false};
+  const result = await smartUpdate(prompt, current.rules, historyLines(history, starred), unrated, signal);
+  if (!result) return {memory:{...current, used}, pool, called:false};
+  const ratings = {...current.ratings};
+  result.scores.forEach((score, i) => { if (score !== null) ratings[recordingKey(unrated[i])] = score; });
+  return {memory:{direction:prompt, rules:result.rules, ratings, mark, used}, pool, called:true};
 }

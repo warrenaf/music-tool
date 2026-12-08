@@ -20,7 +20,7 @@ try {
     let playlistReads = 0;
     window.track = null;
     window.player = {time:0, duration:180, state:"paused"};
-    const songs = [1, 2, 3].map(id => ({id:String(id), type:"songs", attributes:{name:"Track " + id, artistName:"Test artist", genreNames:["Rock"]}}));
+    const songs = [1, 2, 3, 4, 5, 6].map(id => ({id:String(id), type:"songs", attributes:{name:"Track " + id, artistName:"Test artist", genreNames:["Rock"]}}));
     window.__TAURI_INTERNALS__ = {
       async invoke(command, args) {
         if (!command.startsWith("plugin:apple-music|")) throw Error(command);
@@ -44,8 +44,10 @@ try {
           }
           case "load":
             window.track = args.song;
-            window.player = {time:0, duration:180, state:"paused"};
+            window.player = {time:0, duration:180, state:"paused", current:args.key};
+            window.upcoming = [];
             return {duration:180};
+          case "upcoming": window.upcoming = args.items; return {queued:args.items.length};
           case "play": window.player.state = "playing"; return;
           case "pause": window.player.state = "paused"; return;
           case "seek": window.player.time = args.seconds; return;
@@ -114,6 +116,22 @@ try {
   await button("Play").click();
   await page.evaluate(() => { window.player.state = "ended"; });
   await page.waitForFunction(previous => window.track !== previous && window.player.state === "playing", first);
+
+  // Locked phone: the app hands iOS the songs that follow, and iOS plays them by itself. When the
+  // app is active again it catches up with the song playing, without restarting it.
+  await page.waitForFunction(() => window.upcoming?.length >= 3);
+  const ahead = await page.evaluate(() => window.upcoming);
+  assert.ok(ahead.every(item => item.key && item.title && item.artist), "queued songs carry keys and offline fallbacks");
+  assert.equal(new Set(ahead.map(item => item.key)).size, ahead.length, "no song is queued twice");
+  const loads = () => page.evaluate(() => window.commands.filter(([name]) => name === "load").length);
+  const loadsBefore = await loads();
+  await page.evaluate(item => { window.player = {time:40, duration:180, state:"playing", current:item.key}; window.track = item.song; }, ahead[1]);
+  await page.getByText("2 songs played while the app was in the background.").first().waitFor();
+  assert.equal(await page.locator(".track-copy h3").textContent(), ahead[1].title);
+  assert.equal(await loads(), loadsBefore, "the song playing isn't restarted");
+  await page.waitForFunction(key => window.upcoming.length && window.upcoming.every(item => item.key !== key), ahead[0].key);
+  await button("Previous track").click();
+  await page.waitForFunction(song => window.track === song, ahead[0].song);
   await button("Exit").click();
   const exit = page.getByRole("dialog", {name:"Exit session"});
   assert.equal(await exit.getByRole("textbox", {name:"Session title"}).inputValue(), "Rock");

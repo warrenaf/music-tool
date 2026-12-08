@@ -14,8 +14,9 @@ const keyFile = path.join(folder, "test.p8");
 const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
 await writeFile(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }));
 const base = "http://127.0.0.1:31874";
+// ANTHROPIC_API_KEY is blanked so a real key in .env.local is never used by tests.
 const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", "31874"], {
-  windowsHide: true, stdio: "ignore", env: { ...process.env, DISTILLATE_NATIVE_ORIGINS:"tauri://localhost,https://tauri.localhost", DISTILLATE_WEB_ORIGIN:"", DISTILLATE_ACCESS_CODE:"test-access", MUSICKIT_TEAM_ID: "TESTTEAM00", MUSICKIT_KEY_ID: "TESTKEY000", MUSICKIT_KEY_PATH: keyFile }
+  windowsHide: true, stdio: "ignore", env: { ...process.env, ANTHROPIC_API_KEY:"", DISTILLATE_NATIVE_ORIGINS:"tauri://localhost,https://tauri.localhost", DISTILLATE_WEB_ORIGIN:"", DISTILLATE_ACCESS_CODE:"test-access", MUSICKIT_TEAM_ID: "TESTTEAM00", MUSICKIT_KEY_ID: "TESTKEY000", MUSICKIT_KEY_PATH: keyFile }
 });
 let browser;
 try {
@@ -65,6 +66,9 @@ try {
   const song = i => ({ id: "i." + i, type: "library-songs", attributes: { name: "Song " + i, artistName: i === 10 ? "Artist B" : "Artist A", genreNames: [i === 1 ? "Pop" : "Rock"], artwork: {url:"https://test.mzstatic.com/cover/{w}x{h}.gif"} } });
   const catalogSong = i => ({ ...song(i), id: "c" + i, type: "songs" });
   const source = { id: "source", type: "library-playlists", attributes: { name: "My source" } };
+  const anime = [["Hikaru Nara", "Goose house"], ["Oto no Naru Hou e", "Goose house"], ["Sayonara no Natsu", "Goose house"], ["secret base", "ZONE"],
+    ["Kimi Sae Ireba", "Goose house"], ["Sora to Tsubasa", "Goose house"], ["Bokura no Uta", "Goose house"], ["Hoshi no Kakera", "Goose house"]]
+    .map(([name, artistName], i) => ({...catalogSong(60 + i), attributes:{...catalogSong(60 + i).attributes, name, artistName, genreNames:["Anime"]}}));
   const mixSource = {...source, id:"mix", attributes:{name:"Mixed pool"}};
   const mixArtists = [
     ["Bad Idea Right?", "Olivia Rodrigo", "Pop"], ["Bulletproof", "La Roux", "Pop"],
@@ -95,7 +99,9 @@ try {
       const catalogMatches = /late-night jazz/i.test(term) ? [catalogSong(42), catalogSong(43)] :
         /ambient synth/i.test(term) ? [catalogSong(51), catalogSong(52), catalogSong(53)] :
         /song 77/i.test(term) ? [catalogSong(77)] :
-        /hyperpop/i.test(term) ? [{...catalogSong(90), attributes:{...catalogSong(90).attributes, name:"Something Hyperpop"}}] : [catalogSong(0), catalogSong(8)];
+        /hyperpop/i.test(term) ? [{...catalogSong(90), attributes:{...catalogSong(90).attributes, name:"Something Hyperpop"}}] :
+        /goose house/i.test(term) ? anime : /zone/i.test(term) ? [anime[3]] :
+        [catalogSong(0), catalogSong(8)];
       const results = Object.fromEntries(url.searchParams.get("types").split(",").map(type => {
         const data = type === "songs" ? catalogMatches :
           type === "playlists" ? (/hyperpop/i.test(term) ? [{id:"pl.hyperpop", type:"playlists", attributes:{name:"Hyperpop Essentials"}}] : []) :
@@ -222,7 +228,8 @@ try {
   await playback.waitFor();
   assert.equal(await button("Create new session").count(), 0);
   assert.equal(await button("Load Session").count(), 0);
-  assert.equal(await playback.getByText("Up next", {exact:true}).count(), 0);
+  const upNextRow = playback.getByRole("group", {name:"Up next"});
+  await upNextRow.getByText("Chosen after 15 seconds of play").waitFor();
   assert.equal(await playback.getByRole("button", {name:"Start a new session"}).count(), 0);
   assert.equal(await page.getByRole("heading", {name:"Song pool"}).count(), 0);
   await button("Pause").click();
@@ -705,8 +712,115 @@ try {
   await button("Exit").click();
   await exitDialog.getByRole("button", {name:"Save and exit"}).click();
   await menu.waitFor();
+
+  // Smart mode with Up next. A new direction makes one plan call. Up next is chosen after 15 seconds
+  // of play, at most one Claude call per song: ratings, notes and sliders never call, skips within
+  // 15 seconds never call, and Refresh up next without changes takes the next candidate locally.
+  let smartUsedUp = false;
+  const smartCalls = [];
+  const updates = [];
+  const smartRules = {artists:[{name:"Goose house", weight:3}], genres:[{name:"Anime", weight:2}], eras:[], words:[],
+    fits:["Anime. J-Pop. Bittersweet ballad. 2010s."], misfits:[], searches:["Goose house Hikaru Nara", "ZONE secret base"]};
+  await page.route("**/api/smart", async route => {
+    const body = route.request().postDataJSON();
+    if (body.kind === "status") return route.fulfill({json:{available:true, remaining:smartUsedUp ? 0 : 5, limit:10}});
+    smartCalls.push(body.kind);
+    if (smartUsedUp) return route.fulfill({status:429, headers:{"retry-after":"3600"}, json:{code:"allowance", remaining:0, limit:10}});
+    if (body.kind === "plan") return route.fulfill({json:{remaining:4, limit:10, plan:{rules:smartRules, playlists:[]}}});
+    updates.push(body);
+    return route.fulfill({json:{remaining:3, limit:10, rules:smartRules,
+      scores:body.songs.map(item => item.artist === "Goose house" ? 9 : item.artist === "ZONE" ? 7 : 1)}});
+  });
+  const calls = () => smartCalls.join(",");
+  const upNextTitle = () => upNextRow.locator(".up-next-track strong").textContent();
+  const nowPlaying = () => playback.locator(".track-copy h3").textContent();
+  const playFor = seconds => page.evaluate(value => { window.playhead = value; }, seconds);
+  await openNew();
+  await button("Settings").click();
+  const smartToggle = button("Smart recommendations");
+  assert.equal(await smartToggle.getAttribute("aria-pressed"), "true", "Smart mode is on by default");
+  await page.getByText("5 of 10 smart picks left today.").waitFor();
+  await outside.fill("0");
+  await replay.fill("0");
+  await button("Direction").click();
+  await button("No source").click();
+  await direction.fill("bittersweet songs that you would hear in a slice of life anime");
+  const plannedSearch = page.waitForRequest(req => new URL(req.url()).searchParams.get("term") === "Goose house Hikaru Nara");
+  await button("Create new session").click();
+  await plannedSearch;
+  await page.waitForFunction(() => window.playingSong === true && /^c6\d$/.test(window.queuedSong));
+  const animeTitles = new RegExp(anime.map(song => song.attributes.name).join("|"));
+  assert.match(await nowPlaying(), animeTitles, "the plan's artist leads");
+  assert.equal(calls(), "plan", "a new session makes one plan call");
+  await upNextRow.getByText("Chosen after 15 seconds of play").waitFor();
+
+  await playFor(20);
+  await upNextRow.locator(".up-next-track strong").waitFor();
+  assert.equal(calls(), "plan", "the plan was this song's call, so Up next is chosen locally");
+  await page.getByRole("button", {name:"Rate 3 out of 10"}).click();
+  await button("Settings").click();
+  await energy.fill("0.4");
+  await button("Direction").click();
+  await upNextRow.getByText("Chosen before your latest changes. Refresh to apply them now.").waitFor();
+  assert.equal(calls(), "plan", "ratings and sliders make no calls");
+
+  await button("Refresh up next").click();
+  await page.getByText("Up next now reflects your latest changes.").waitFor();
+  assert.equal(calls(), "plan,update", "refreshing after changes makes one update call");
+  assert.match(updates[0].history.join("\n"), /rated 3\/10/);
+  assert.ok(updates[0].songs.length > 0 && updates[0].songs.length <= 24);
+  assert.equal(await upNextRow.locator(".up-next-note").count(), 0);
+  const refreshedTitle = await upNextTitle();
+  await button("Refresh up next").click();
+  await page.getByText("Up next: the next best match.").waitFor();
+  assert.notEqual(await upNextTitle(), refreshedTitle);
+  assert.equal(calls(), "plan,update", "refreshing without changes takes the next candidate locally");
+
+  const shownNext = await upNextTitle();
+  await button("Skip").click();
+  await page.waitForFunction(title => document.querySelector(".track-copy h3")?.textContent === title, shownNext);
+  await button("Skip").click();
+  await page.waitForFunction(title => document.querySelector(".track-copy h3")?.textContent !== title, shownNext);
+  assert.equal(calls(), "plan,update", "skips within 15 seconds make no calls");
+  await playFor(20);
+  await upNextRow.locator(".up-next-track strong").waitFor();
+  assert.equal(calls(), "plan,update,update", "the first song that keeps playing makes one call");
+  assert.match(updates[1].history.join("\n"), /skipped/);
+
+  // Up next and the session's rules survive saving and loading.
+  const savedNext = await upNextTitle();
+  await button("Save").click();
+  const smartSave = page.getByRole("dialog", {name:"Save session"});
+  await smartSave.getByRole("textbox").fill("Slice of life");
+  await smartSave.getByRole("button", {name:"Save session"}).click();
+  await page.getByText("Session saved.", {exact:true}).waitFor();
+  await button("Exit").click();
+  await menu.waitFor();
+  await button("Load Session").click();
+  await page.getByRole("list", {name:"Saved sessions"}).getByRole("button", {name:/^Slice of life/}).click();
+  await upNextRow.getByText(savedNext).waitFor();
+
+  // When the allowance runs out, the session carries on locally with the rules it has.
+  smartUsedUp = true;
+  await button("Play").click();
+  await button("Skip").click();
+  await page.waitForFunction(title => document.querySelector(".track-copy h3")?.textContent === title, savedNext);
+  await playFor(20);
+  await page.getByText("Today’s smart picks are used up. Recommendations run on your device until tomorrow.").waitFor();
+  await upNextRow.locator(".up-next-track strong").waitFor();
+  assert.match(await upNextTitle(), animeTitles, "the local engine follows the rules");
+  await button("Settings").click();
+  await smartToggle.click();
+  assert.equal(await smartToggle.getAttribute("aria-pressed"), "false");
+  await page.getByText("Off. Recommendations run on your device.").waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("distillate.smartMode")), "off");
+  await smartToggle.click();
+  await button("Direction").click();
+  await page.unroute("**/api/smart");
+  await leaveWithoutSaving();
+
   assert.deepEqual(duplicateKeyErrors, []);
-  console.log("Passed curation, playback, live recommendation settings, favorites, replay, playlists, and saved-session checks.");
+  console.log("Passed curation, playback, live recommendation settings, favorites, replay, playlists, smart mode, and saved-session checks.");
 } finally {
   await browser?.close();
   server.kill();

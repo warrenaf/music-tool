@@ -22,7 +22,9 @@ private func musicErrorMessage(_ error: Error) -> String {
 }
 
 private struct ResourceArgs: Decodable { let url: URL; let method: String; let body: String? }
-private struct LoadArgs: Decodable { let song: String; let library: Bool; let title: String?; let artist: String? }
+/// key is the web view's own identifier for the song. Snapshots report it back for the song playing.
+private struct LoadArgs: Decodable { let song: String; let library: Bool; let title: String?; let artist: String?; let key: String? }
+private struct UpcomingArgs: Decodable { let items: [LoadArgs] }
 
 private func isOffline(_ error: Error) -> Bool {
     (error as NSError).domain == NSURLErrorDomain || error is URLError
@@ -55,6 +57,10 @@ final class AppleMusicPlugin: Plugin {
     @MainActor private var lastPlayingAt = Date.distantPast
     @MainActor private var ownsAudioSession = false
     @MainActor private var player: ApplicationMusicPlayer { .shared }
+    // Songs queued after the current one play even while iOS has suspended the app. Keys map each
+    // resolved song ID to the web view's identifier, so a snapshot can say which song is playing.
+    @MainActor private var keys: [String: String] = [:]
+    @MainActor private var currentID = ""
 
     @objc func authorize(_ invoke: Invoke) {
         Task {
@@ -147,40 +153,75 @@ final class AppleMusicPlugin: Plugin {
         }
     }
 
+    /// Finds a catalog or library song. Without a network, falls back to the downloaded copy by title and artist.
+    @MainActor private func resolve(_ args: LoadArgs) async throws -> Song? {
+        let id = MusicItemID(args.song)
+        var song: Song?
+        do {
+            if args.library {
+                var request = MusicLibraryRequest<Song>()
+                request.filter(matching: \.id, equalTo: id)
+                song = try await request.response().items.first
+            } else {
+                let request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: id)
+                song = try await request.response().items.first
+            }
+        } catch let error where isOffline(error) && args.title != nil {
+            song = nil
+        }
+        if song == nil, let title = args.title {
+            var request = MusicLibraryRequest<Song>()
+            request.includeOnlyDownloadedContent = true
+            request.filter(text: title)
+            let artist = args.artist?.lowercased()
+            song = try await request.response().items.first {
+                $0.title.lowercased() == title.lowercased() && (artist == nil || $0.artistName.lowercased() == artist)
+            }
+        }
+        return song
+    }
+
     @objc func load(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(LoadArgs.self)
         Task { @MainActor in
             do {
-                let id = MusicItemID(args.song)
-                var song: Song?
-                do {
-                    if args.library {
-                        var request = MusicLibraryRequest<Song>()
-                        request.filter(matching: \.id, equalTo: id)
-                        song = try await request.response().items.first
-                    } else {
-                        let request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: id)
-                        song = try await request.response().items.first
-                    }
-                } catch let error where isOffline(error) && args.title != nil {
-                    song = nil
+                guard let song = try await resolve(args) else {
+                    invoke.reject("Song unavailable in this storefront or not downloaded."); return
                 }
-                // Without a network, play the downloaded copy of a catalog or cloud-library song.
-                if song == nil, let title = args.title {
-                    var request = MusicLibraryRequest<Song>()
-                    request.includeOnlyDownloadedContent = true
-                    request.filter(text: title)
-                    let artist = args.artist?.lowercased()
-                    song = try await request.response().items.first {
-                        $0.title.lowercased() == title.lowercased() && (artist == nil || $0.artistName.lowercased() == artist)
-                    }
-                }
-                guard let song else { invoke.reject("Song unavailable in this storefront or not downloaded."); return }
                 started = false
                 resetEndDetection()
                 duration = song.duration ?? 0
+                keys = [:]
+                if let key = args.key { keys[song.id.rawValue] = key }
+                currentID = song.id.rawValue
                 player.queue = [song]
                 invoke.resolve(["duration":duration])
+            } catch { invoke.reject(musicErrorMessage(error)) }
+        }
+    }
+
+    /// Replaces everything queued after the current song. iOS plays these in order by itself,
+    /// so playback continues while the phone is locked or the app is in the background.
+    /// Songs that can't be found are skipped.
+    @objc func upcoming(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(UpcomingArgs.self)
+        Task { @MainActor in
+            var songs: [Song] = []
+            for item in args.items.prefix(30) {
+                guard let song = try? await resolve(item) else { continue }
+                songs.append(song)
+                if let key = item.key { keys[song.id.rawValue] = key }
+            }
+            do {
+                let queue = player.queue
+                if let current = queue.currentEntry, let index = queue.entries.firstIndex(where: { $0.id == current.id }) {
+                    let following = queue.entries.index(after: index)
+                    if following < queue.entries.endIndex {
+                        queue.entries.removeSubrange(following..<queue.entries.endIndex)
+                    }
+                }
+                if !songs.isEmpty { try await queue.insert(songs, position: .tail) }
+                invoke.resolve(["queued": songs.count])
             } catch { invoke.reject(musicErrorMessage(error)) }
         }
     }
@@ -231,6 +272,12 @@ final class AppleMusicPlugin: Plugin {
 
     @objc func snapshot(_ invoke: Invoke) {
         Task { @MainActor in
+            // iOS moved on to a queued song by itself: report it and start end detection afresh.
+            if case .song(let song)? = player.queue.currentEntry?.item, song.id.rawValue != currentID {
+                currentID = song.id.rawValue
+                duration = song.duration ?? duration
+                resetEndDetection()
+            }
             let status = player.state.playbackStatus
             let time = player.playbackTime
             if status == .playing {
@@ -250,7 +297,7 @@ final class AppleMusicPlugin: Plugin {
                 wasPlaying = false
             }
             let state = finished ? "ended" : status == .playing ? "playing" : "paused"
-            invoke.resolve(["state": state, "time": time.isFinite ? time : 0, "duration": duration])
+            invoke.resolve(["state": state, "time": time.isFinite ? time : 0, "duration": duration, "current": keys[currentID] ?? ""])
         }
     }
 }

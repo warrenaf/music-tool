@@ -13,6 +13,7 @@ Apple Music operations for the local Distillate window
 - `allow-seek`
 - `allow-snapshot`
 - `allow-downloads`
+- `allow-upcoming`
 
 ## Permission Table
 
@@ -253,6 +254,32 @@ Enables the snapshot command without any pre-configured scope.
 <td>
 
 Denies the snapshot command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`apple-music:allow-upcoming`
+
+</td>
+<td>
+
+Enables the upcoming command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`apple-music:deny-upcoming`
+
+</td>
+<td>
+
+Denies the upcoming command without any pre-configured scope.
 
 </td>
 </tr>
