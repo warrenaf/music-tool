@@ -20,12 +20,9 @@ export async function POST(request: Request) {
     const iat = Math.floor(Date.now() / 1000);
     const cached = issued.get(origin);
     if (cached && cached.expiresAt - iat > 600) return Response.json(cached, { headers });
-    const { MUSICKIT_TEAM_ID: iss, MUSICKIT_KEY_ID: kid, MUSICKIT_KEY_PATH: filename } = process.env;
-    if (!iss || !kid || !filename || !path.isAbsolute(filename) || !filename.toLowerCase().endsWith(".p8")) throw Error();
-    const keyPath = await realpath(filename);
-    const rel = path.relative(await realpath(process.cwd()), keyPath);
-    if (!(rel.startsWith(".." + path.sep) || path.isAbsolute(rel))) throw Error();
-    const key = createPrivateKey(await readFile(keyPath));
+    const { MUSICKIT_TEAM_ID: iss, MUSICKIT_KEY_ID: kid } = process.env;
+    if (!iss || !kid) throw Error();
+    const key = createPrivateKey(await privateKey());
     if (key.asymmetricKeyDetails?.namedCurve !== "prime256v1") throw Error();
     const exp = iat + 3600;
     const encode = (data: object) => Buffer.from(JSON.stringify(data)).toString("base64url");
@@ -36,6 +33,19 @@ export async function POST(request: Request) {
     issued.set(origin, result);
     return Response.json(result, { headers });
   } catch {
-    return Response.json({ error: "Check the three MUSICKIT settings and the external .p8 file, then restart the server." }, { status: 503, headers });
+    return Response.json({ error: "Check the MUSICKIT settings (team ID, key ID, and the key text or external .p8 file), then restart the server." }, { status: 503, headers });
   }
+}
+
+// Hosted servers pass the key's text in MUSICKIT_PRIVATE_KEY; local setups point MUSICKIT_KEY_PATH at a .p8 file
+// outside the project folder.
+async function privateKey() {
+  const text = process.env.MUSICKIT_PRIVATE_KEY?.trim();
+  if (text) return text.replace(/\\n/g, "\n");
+  const filename = process.env.MUSICKIT_KEY_PATH;
+  if (!filename || !path.isAbsolute(filename) || !filename.toLowerCase().endsWith(".p8")) throw Error();
+  const keyPath = await realpath(filename);
+  const rel = path.relative(await realpath(process.cwd()), keyPath);
+  if (!(rel.startsWith(".." + path.sep) || path.isAbsolute(rel))) throw Error();
+  return readFile(keyPath);
 }

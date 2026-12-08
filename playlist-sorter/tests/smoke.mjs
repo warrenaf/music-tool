@@ -16,7 +16,7 @@ await writeFile(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }));
 const base = "http://127.0.0.1:31874";
 // ANTHROPIC_API_KEY is blanked so a real key in .env.local is never used by tests.
 const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", "31874"], {
-  windowsHide: true, stdio: "ignore", env: { ...process.env, ANTHROPIC_API_KEY:"", DISTILLATE_NATIVE_ORIGINS:"tauri://localhost,https://tauri.localhost", DISTILLATE_WEB_ORIGIN:"", DISTILLATE_ACCESS_CODE:"test-access", MUSICKIT_TEAM_ID: "TESTTEAM00", MUSICKIT_KEY_ID: "TESTKEY000", MUSICKIT_KEY_PATH: keyFile }
+  windowsHide: true, stdio: "ignore", env: { ...process.env, ANTHROPIC_API_KEY:"", DISTILLATE_NATIVE_ORIGINS:"tauri://localhost,https://tauri.localhost", DISTILLATE_WEB_ORIGIN:"", DISTILLATE_ACCESS_CODE:"test-access", MUSICKIT_TEAM_ID: "TESTTEAM00", MUSICKIT_KEY_ID: "TESTKEY000", MUSICKIT_KEY_PATH: keyFile, MUSICKIT_PRIVATE_KEY: "" }
 });
 let browser;
 try {
