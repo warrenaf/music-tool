@@ -8,6 +8,14 @@ import { Icon } from "./instruments";
 /** One upcoming song, in play order: a request, then songs you added (newest first), then the automatic pick. */
 export type QueueEntry = {song: Song; kind: "request" | "added" | "chosen"};
 
+/** A small cover, with a music note when the song has no artwork or it fails to load. */
+function Cover({song}: {song: Song}) {
+  const url = song.attributes.artwork?.url.replace("{w}", "96").replace("{h}", "96");
+  return <span className="queue-cover" aria-hidden="true"><Icon name="music" size={14}/>
+    {url?.startsWith("https://") && <img src={url} width={40} height={40} alt="" loading="lazy" onError={event => {event.currentTarget.hidden = true;}}/>}
+  </span>;
+}
+
 const reasons = {request:"Your request", added:"Added by you", chosen:"Chosen for you"};
 
 export default function QueueDialog({entries, current, playing, busy, message, note, onRefresh, onClearRequest, onSearch, onAdd, onRemove, onClose}: {
@@ -50,6 +58,7 @@ export default function QueueDialog({entries, current, playing, busy, message, n
       </div>
       <ol className="scroll-list up-next-list" aria-label="Up next">
         {entries.map((entry, index) => <li key={songKey(entry.song)} data-next={index === 0}>
+          <Cover song={entry.song}/>
           <span className="queue-song"><strong>{entry.song.attributes.name}</strong>
             <small>{entry.song.attributes.artistName} · {index === 0 ? "Plays next · " : ""}{reasons[entry.kind]}</small></span>
           {entry.kind === "added" && <button className="secondary" disabled={busy} onClick={() => onRemove(entry.song)}
