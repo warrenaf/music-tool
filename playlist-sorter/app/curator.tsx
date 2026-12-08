@@ -16,7 +16,7 @@ import SourcePicker from "./source-picker";
 import { Icon } from "./instruments";
 import { Workspace } from "./console";
 import SessionDialog from "./session-dialog";
-import QueueDialog from "./queue-dialog";
+import QueueDialog, { type QueueEntry } from "./queue-dialog";
 import SavedSessions from "./saved-sessions";
 import { FlowPage, MainMenu, SessionGuide } from "./session-flow";
 import { type CatalogSetup, type SavedSession, type Session, type Snapshot } from "../lib/sessions";
@@ -712,10 +712,13 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
 
   const disabled = !!busy || !!outputPicker || queueOpen;
   const pendingRequest = session?.upNext?.request ?? session?.nextRequest;
-  const queuedNext = session?.upNext?.request ? undefined : session?.manual[0];
-  const upNext = queuedNext ?? session?.upNext?.song;
-  const upNextNote = queuedNext ? "Queued by you" : session?.upNext?.request ? "For your request" :
-    session?.upNext && session.upNext.basis !== basisOf(session) ? "Chosen before your latest changes. Refresh to apply them now." : "";
+  // Play order, as advance() and the phone's queue-ahead follow it.
+  const queueEntries: QueueEntry[] = !session ? [] : [
+    ...(session.upNext?.request ? [{song:session.upNext.song, kind:"request" as const}] : []),
+    ...session.manual.map(song => ({song, kind:"added" as const})),
+    ...(session.upNext && !session.upNext.request ? [{song:session.upNext.song, kind:"chosen" as const}] : [])];
+  const queueStale = !!session?.upNext && !session.upNext.request && session.upNext.basis !== basisOf(session);
+  const upNextNote = queueStale ? "Up next was chosen before your latest changes. Refresh to apply them now." : "";
 
   const feedback = session?.feedback.find(item => item.song === track);
   const rating = feedback?.rating;
@@ -773,7 +776,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
           {["Player","Configuration","Management"][i]}</button>)}</nav>}>
       <PlayerPanel player={player} track={track} playing={playing} session={!!session} busy={disabled}
         fullscreen={!!fullscreen} onToggleFullscreen={()=>void toggleFullscreen()}
-        active={!!track && loaded.current === songKey(track)} poolSize={session?.pool.length ?? 0} queueSize={session?.manual.length ?? 0}
+        active={!!track && loaded.current === songKey(track)} poolSize={session?.pool.length ?? 0} queueSize={queueEntries.length}
         initialPosition={resumePosition.current} hasPrevious={hasPrevious} added={playlist.alreadyAdded} adding={playlist.adding || playlist.loadingPicker} rating={rating}
         starred={!!track && starred.has(recordingKey(track))} onStar={()=>{if (track) toggleStar(track);}}
         onPrevious={previous} onSeek={seconds=>void run("Seeking…",async()=>{await player?.seekToTime(seconds);})}
@@ -792,7 +795,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
         onAdd={()=>{setMessage(""); playlist.addCurrent();}}
         onRate={n=>revise({rating:n})} onNote={()=>{setMessage(""); setEditor(true);}} onQueue={()=>{setMessage(""); setQueueOpen(true);}}
         onRequest={()=>{setMessage(""); setRequestOpen(true);}}
-        upNext={upNext} upNextNote={upNextNote} onRefreshUpNext={refreshUpNext}/>
+        queueStale={queueStale}/>
       {configuration}
       <section className="panel management" aria-label="Session management">
         <div className="mobile-connection">{connection}{destination}</div>
@@ -844,7 +847,8 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
       onClose={()=>setEditor(false)} onSubmit={note=>revise({note})}/>}
     {outputPicker && <OutputDialog playlists={outputPicker.playlists} current={output?.id} addTrack={!!outputPicker.track}
       onSave={playlist.setDefault} onClose={playlist.closePicker} />}
-    {session && queueOpen && <QueueDialog queue={session.manual} current={track} busy={!!busy} message={busy || message}
+    {session && queueOpen && <QueueDialog entries={queueEntries} current={track} playing={!!session.current} busy={!!busy} message={busy || message}
+      note={upNextNote} onRefresh={refreshUpNext} onClearRequest={clearNextRequest}
       onSearch={(query, catalog, update) => void run("Searching songs…", async signal => {
         const matches = await searchSources(["songs"], query, catalog, access, signal);
         update(matches);
@@ -854,7 +858,9 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
         const song = item as Song;
         const current = latest.current;
         if (!current || [current.current, ...current.manual].some(entry => entry && songKey(entry) === songKey(song))) return;
-        commit({...current, manual:[...current.manual, song]});
+        // Added songs go to the top of the queue, ahead of earlier additions and the automatic pick.
+        commit({...current, manual:[song, ...current.manual]});
+        setMessage("Added " + song.attributes.name + " to the top of the queue.");
       }}
       onRemove={song => commit({...session, manual:session.manual.filter(item => songKey(item) !== songKey(song))})}
       onClose={() => {

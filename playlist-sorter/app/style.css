@@ -118,10 +118,7 @@ h2 {font-size:clamp(16px,1.22vw,20px);letter-spacing:-.035em}
 .transport-keys .play-key:disabled {background:#5a8ba9;border-color:#729fba;color:#102a3d}
 .transport-keys .play-key:hover:not(:disabled) {background:#c9efff}
 .pool-count {color:var(--dim);font:10px var(--mono)}
-.up-next {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:4px 10px;margin:0 var(--pad) var(--space)}
-.up-next-track {margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
-.up-next-track strong {color:var(--ink);font-weight:550}
-.up-next-note {grid-column:1 / -1;margin:0;color:var(--accent);font-size:11px}
+.queue-key[data-stale=true] span::after {content:"";display:inline-block;width:6px;height:6px;margin-left:5px;border-radius:50%;background:var(--accent);vertical-align:middle}
 .queue-key,.request-key,.quiet {min-height:28px;padding:3px 0;border-color:transparent;background:transparent;font-size:12px;font-weight:500}
 .queue-actions {justify-self:end}
 .request-key {display:none}
@@ -233,6 +230,15 @@ footer>span {display:flex;align-items:center;gap:8px;min-width:0;overflow-wrap:a
 .scroll-list {padding:0;max-height:200px;overflow:auto;list-style:none}
 .scroll-list li {padding:7px 0;border-bottom:1px solid var(--line)}
 .queue-result {width:100%;display:grid;text-align:left;justify-content:stretch}
+.queue-head {display:flex;align-items:center;justify-content:space-between;margin-top:14px}
+.queue-head h3 {margin:0}
+.up-next-list li {gap:10px}
+.up-next-list li[data-next=true] strong {color:var(--accent)}
+.queue-song {display:grid;min-width:0}
+.queue-song :is(strong,small) {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.queue-song strong {font-size:13px;font-weight:550}
+.queue-song small,.queue-waiting {color:var(--muted);font-size:11px}
+.up-next-note {margin:6px 0 0;color:var(--accent);font-size:11px}
 .output-dialog ol li {display:flex;align-items:center;justify-content:space-between}
 .output-actions,.song-navigation,.notice:not(:empty) {margin-top:14px}
 .notice,.help {font-size:12px;color:var(--muted)}
@@ -266,7 +272,7 @@ footer>span {display:flex;align-items:center;gap:8px;min-width:0;overflow-wrap:a
   .deck-display {height:clamp(130px,28vh,350px);min-height:110px}
   .workspace[data-tab=player] :is(.config-panel,.management),.workspace[data-tab=configuration] .management,.workspace[data-tab=management] .config-panel {display:none}
   .workspace:not([data-tab=player]) .player-panel {order:2;min-height:0;flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px;padding:10px var(--pad);margin-top:auto}
-  .workspace:not([data-tab=player]) .player-panel :is(.player-toolbar,.deck-display,.add-track,.rating-block,.seek-bar,.queue-actions,.pool-count,.up-next) {display:none}
+  .workspace:not([data-tab=player]) .player-panel :is(.player-toolbar,.deck-display,.add-track,.rating-block,.seek-bar,.queue-actions,.pool-count) {display:none}
   .workspace:not([data-tab=player]) .track-line,.workspace:not([data-tab=player]) .transport {margin:0}
   .workspace:not([data-tab=player]) .track-line {gap:8px}
   .workspace:not([data-tab=player]) .track-copy h3 {font-size:15px}

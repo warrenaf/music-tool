@@ -9,8 +9,8 @@ type Props = {
   onSeek: (s: number) => void; onPrevious: () => void; onPlay: () => void; onNext: () => void;
   onAdd: () => void; onRate: (n: number) => void; onNote: () => void; onQueue: () => void; onRequest: () => void;
   fullscreen: boolean; onToggleFullscreen: () => void;
-  /** The song that plays next, and why it was chosen or that it predates the latest changes. */
-  upNext?: Song; upNextNote: string; onRefreshUpNext: () => void;
+  /** The automatic pick predates the latest changes; the queue shows how to refresh it. */
+  queueStale: boolean;
 };
 
 export default function PlayerPanel(p: Props) {
@@ -49,19 +49,10 @@ export default function PlayerPanel(p: Props) {
         <button title="Skip" aria-label="Skip" disabled={!p.session || p.busy} onClick={p.onNext}><Icon name="next"/></button>
       </div>
       <div className="queue-actions">
-        <button className="queue-key" aria-label="Queue songs" disabled={!p.session || p.busy} onClick={p.onQueue}><Icon name="queue" size={16}/><span>Queue{p.queueSize ? ' · '+p.queueSize : ''}</span></button>
+        <button className="queue-key" aria-label="Open queue" aria-haspopup="dialog" data-stale={p.queueStale} title={p.queueStale ? "Up next was chosen before your latest changes" : "Up next and your queued songs"}
+          disabled={!p.session || p.busy} onClick={p.onQueue}><Icon name="queue" size={16}/><span>Queue{p.queueSize ? ' · '+p.queueSize : ''}</span></button>
         <button className="request-key" aria-haspopup="dialog" disabled={!p.session || p.busy} onClick={p.onRequest}><Icon name="music" size={16}/>Request</button>
       </div>
-    </div>
-    <div className="up-next" role="group" aria-label="Up next">
-      <span className="micro">Up next</span>
-      <p className="up-next-track" title={p.upNext ? p.upNext.attributes.name + " – " + p.upNext.attributes.artistName : undefined}>
-        {p.upNext ? <><strong>{p.upNext.attributes.name}</strong> – {p.upNext.attributes.artistName}</> :
-          p.session ? "Chosen after 15 seconds of play" : "Nothing yet"}
-      </p>
-      <button className="quiet" aria-label="Refresh up next" title="Choose Up next again" disabled={!p.track || p.busy}
-        onClick={p.onRefreshUpNext}><Icon name="refresh" size={14}/>Refresh</button>
-      {p.upNextNote && <p className="up-next-note">{p.upNextNote}</p>}
     </div>
     <div className="rating-block"><div className="row"><span className="micro"><Icon name="star" size={14}/>Song rating</span>
       <button className="quiet" disabled={idle || p.rating === undefined} onClick={p.onNote}><Icon name="note" size={14}/>Rating note</button></div>

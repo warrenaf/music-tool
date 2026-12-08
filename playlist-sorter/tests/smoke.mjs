@@ -228,8 +228,15 @@ try {
   await playback.waitFor();
   assert.equal(await button("Create new session").count(), 0);
   assert.equal(await button("Load Session").count(), 0);
-  const upNextRow = playback.getByRole("group", {name:"Up next"});
-  await upNextRow.getByText("Chosen after 15 seconds of play").waitFor();
+  // Up next lives in the queue, with Refresh beside it.
+  const queueView = page.getByRole("dialog", {name:"Queue"});
+  const chosenEntry = queueView.getByRole("list", {name:"Up next"}).locator("li", {hasText:"Chosen for you"});
+  const openQueue = async () => { await button("Open queue").click(); await queueView.waitFor(); };
+  const closeQueue = () => queueView.getByRole("button", {name:"Done"}).click();
+  await openQueue();
+  await queueView.getByText("Your next pick is chosen after 15 seconds of play.").waitFor();
+  assert.equal(await queueView.getByRole("button", {name:"Refresh up next"}).isEnabled(), true);
+  await closeQueue();
   assert.equal(await playback.getByRole("button", {name:"Start a new session"}).count(), 0);
   assert.equal(await page.getByRole("heading", {name:"Song pool"}).count(), 0);
   await button("Pause").click();
@@ -260,8 +267,8 @@ try {
   const playbackBadge = await playback.getByText("Playing", {exact:true}).boundingBox();
   const fullscreenExit = await button("Exit fullscreen").boundingBox();
   assert.ok(playbackBadge.x < fullscreenExit.x);
-  await button("Queue songs").click();
-  const fullscreenQueue = page.getByRole("dialog", {name:"Queue songs"});
+  await button("Open queue").click();
+  const fullscreenQueue = page.getByRole("dialog", {name:"Queue"});
   const searchRoute = "**/v1/catalog/us/search?**";
   let releaseSearch;
   const searchPaused = new Promise(resolve => { releaseSearch = resolve; });
@@ -438,11 +445,20 @@ try {
   await button("Settings").click();
   await outside.fill("1");
   if (await button("Star track").getAttribute("aria-pressed") === "false") await button("Star track").click();
-  await button("Queue songs").click();
-  const queueDialog = page.getByRole("dialog", {name:"Queue songs"});
+  await button("Open queue").click();
+  const queueDialog = page.getByRole("dialog", {name:"Queue"});
   await queueDialog.getByRole("searchbox", {name:"Song search"}).fill("Song 8");
   await queueDialog.getByRole("button", {name:"Search songs"}).click();
   await queueDialog.getByRole("button", {name:/Queue Song 8/}).click();
+  // A newly added song goes to the top of the queue.
+  await queueDialog.getByRole("searchbox", {name:"Song search"}).fill("Song 77");
+  await queueDialog.getByRole("button", {name:"Search songs"}).click();
+  await queueDialog.getByRole("button", {name:"Queue Song 77"}).click();
+  const queuedNames = () => queueDialog.getByRole("list", {name:"Up next"}).locator("li strong").allTextContents();
+  assert.deepEqual((await queuedNames()).slice(0, 2), ["Song 77", "Song 8"]);
+  await queueDialog.getByText("Plays next · Added by you").waitFor();
+  await queueDialog.getByRole("button", {name:"Remove Song 77 from queue"}).click();
+  assert.equal((await queuedNames())[0], "Song 8");
   await queueDialog.getByRole("button", {name:"Done"}).click();
   await button("Direction").click();
   await button("Refresh session").click();
@@ -610,7 +626,7 @@ try {
   }
   await page.evaluate(() => { Math.random = window.originalRandom; });
 
-  await button("Queue songs").click();
+  await button("Open queue").click();
   await queueDialog.getByRole("searchbox", {name:"Song search"}).fill("Song 8");
   await queueDialog.getByRole("button", {name:"Search songs"}).click();
   await queueDialog.getByRole("button", {name:"Queue Song 8"}).click();
@@ -627,7 +643,7 @@ try {
   assert.equal(await nextRequest.isVisible(), false);
   await button("Player").click();
   const requestKey = playback.getByRole("button", {name:"Request",exact:true});
-  const queueButtonBounds = await button("Queue songs").boundingBox();
+  const queueButtonBounds = await button("Open queue").boundingBox();
   const requestButtonBounds = await requestKey.boundingBox();
   assert.ok(requestButtonBounds.y >= queueButtonBounds.y + queueButtonBounds.height);
   const requestDialog = page.getByRole("dialog", {name:"Request next song"});
@@ -732,7 +748,8 @@ try {
       scores:body.songs.map(item => item.artist === "Goose house" ? 9 : item.artist === "ZONE" ? 7 : 1)}});
   });
   const calls = () => smartCalls.join(",");
-  const upNextTitle = () => upNextRow.locator(".up-next-track strong").textContent();
+  const upNextTitle = async () => { await openQueue(); const title = await chosenEntry.locator("strong").textContent(); await closeQueue(); return title; };
+  const waitForPick = async () => { await openQueue(); await chosenEntry.waitFor(); await closeQueue(); };
   const nowPlaying = () => playback.locator(".track-copy h3").textContent();
   const playFor = seconds => page.evaluate(value => { window.playhead = value; }, seconds);
   await openNew();
@@ -752,28 +769,34 @@ try {
   const animeTitles = new RegExp(anime.map(song => song.attributes.name).join("|"));
   assert.match(await nowPlaying(), animeTitles, "the plan's artist leads");
   assert.equal(calls(), "plan", "a new session makes one plan call");
-  await upNextRow.getByText("Chosen after 15 seconds of play").waitFor();
+  await openQueue();
+  await queueView.getByText("Your next pick is chosen after 15 seconds of play.").waitFor();
+  await closeQueue();
 
   await playFor(20);
-  await upNextRow.locator(".up-next-track strong").waitFor();
+  await waitForPick();
   assert.equal(calls(), "plan", "the plan was this song's call, so Up next is chosen locally");
   await page.getByRole("button", {name:"Rate 3 out of 10"}).click();
   await button("Settings").click();
   await energy.fill("0.4");
   await button("Direction").click();
-  await upNextRow.getByText("Chosen before your latest changes. Refresh to apply them now.").waitFor();
+  assert.equal(await button("Open queue").getAttribute("data-stale"), "true", "the queue button flags a stale pick");
+  await openQueue();
+  await queueView.getByText("Up next was chosen before your latest changes. Refresh to apply them now.").waitFor();
   assert.equal(calls(), "plan", "ratings and sliders make no calls");
 
   await button("Refresh up next").click();
-  await page.getByText("Up next now reflects your latest changes.").waitFor();
+  await queueView.getByText("Up next now reflects your latest changes.").waitFor();
   assert.equal(calls(), "plan,update", "refreshing after changes makes one update call");
   assert.match(updates[0].history.join("\n"), /rated 3\/10/);
   assert.ok(updates[0].songs.length > 0 && updates[0].songs.length <= 24);
-  assert.equal(await upNextRow.locator(".up-next-note").count(), 0);
-  const refreshedTitle = await upNextTitle();
+  assert.equal(await queueView.locator(".up-next-note").count(), 0);
+  const refreshedTitle = await chosenEntry.locator("strong").textContent();
   await button("Refresh up next").click();
-  await page.getByText("Up next: the next best match.").waitFor();
-  assert.notEqual(await upNextTitle(), refreshedTitle);
+  await queueView.getByText("Up next: the next best match.").waitFor();
+  assert.notEqual(await chosenEntry.locator("strong").textContent(), refreshedTitle);
+  await closeQueue();
+  assert.equal(await button("Open queue").getAttribute("data-stale"), "false");
   assert.equal(calls(), "plan,update", "refreshing without changes takes the next candidate locally");
 
   const shownNext = await upNextTitle();
@@ -783,7 +806,7 @@ try {
   await page.waitForFunction(title => document.querySelector(".track-copy h3")?.textContent !== title, shownNext);
   assert.equal(calls(), "plan,update", "skips within 15 seconds make no calls");
   await playFor(20);
-  await upNextRow.locator(".up-next-track strong").waitFor();
+  await waitForPick();
   assert.equal(calls(), "plan,update,update", "the first song that keeps playing makes one call");
   assert.match(updates[1].history.join("\n"), /skipped/);
 
@@ -798,7 +821,9 @@ try {
   await menu.waitFor();
   await button("Load Session").click();
   await page.getByRole("list", {name:"Saved sessions"}).getByRole("button", {name:/^Slice of life/}).click();
-  await upNextRow.getByText(savedNext).waitFor();
+  await openQueue();
+  await chosenEntry.getByText(savedNext).waitFor();
+  await closeQueue();
 
   // When the allowance runs out, the session carries on locally with the rules it has.
   smartUsedUp = true;
@@ -807,7 +832,7 @@ try {
   await page.waitForFunction(title => document.querySelector(".track-copy h3")?.textContent === title, savedNext);
   await playFor(20);
   await page.getByText("Today’s smart picks are used up. Recommendations run on your device until tomorrow.").waitFor();
-  await upNextRow.locator(".up-next-track strong").waitFor();
+  await waitForPick();
   assert.match(await upNextTitle(), animeTitles, "the local engine follows the rules");
   await button("Settings").click();
   await smartToggle.click();
