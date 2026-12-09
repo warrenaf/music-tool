@@ -132,10 +132,9 @@ try {
   await page.waitForFunction(key => window.upcoming.length && window.upcoming.every(item => item.key !== key), ahead[0].key);
   await button("Previous track").click();
   await page.waitForFunction(song => window.track === song, ahead[0].song);
+  // The session saves itself under its direction, so Exit goes straight to the menu.
+  await page.getByRole("heading", {name:"Rock", level:1}).waitFor();
   await button("Exit").click();
-  const exit = page.getByRole("dialog", {name:"Exit session"});
-  assert.equal(await exit.getByRole("textbox", {name:"Session title"}).inputValue(), "Rock");
-  await exit.getByRole("button", {name:"Exit without saving"}).click();
   await button("Change Music Connection").click();
   await button("Disconnect music").click();
   await button("Connect music").click();

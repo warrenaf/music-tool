@@ -9,6 +9,11 @@ type Props = {
   mode: "new" | "session";
   sources: Resource[];
   prompt: string;
+  /** The session's name; empty until the listener types one. */
+  name: string;
+  /** Shown while the name is empty: the name the session saves under. */
+  namePlaceholder: string;
+  onName: (value: string) => void;
   settings: RecommendationSettings;
   catalogSetup: CatalogSetup;
   busy: boolean;
@@ -65,6 +70,10 @@ export default function ConfigurationPanel(p: Props) {
             <Icon name="layers"/><span>{p.sources.length ? p.sources.map(s=>s.attributes.name).join(", ") : "Select music sources"}</span><Icon name="chevron" size={15}/>
           </button>}
         </div>
+        <label className="field-group"><span className="micro">Session name</span>
+          <input type="text" aria-label="Session name" maxLength={80} value={p.name} placeholder={p.namePlaceholder}
+            onChange={e=>p.onName(e.target.value)}/>
+        </label>
         <label className="field-group direction-field"><span className="micro">Listening direction</span>
           <textarea aria-label="What do you want to hear?" placeholder={p.catalogSetup.enabled
             ? "Try warm jazz piano for a late night" : "Describe the sound you’re looking for…"}

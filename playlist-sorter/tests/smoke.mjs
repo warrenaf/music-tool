@@ -169,15 +169,34 @@ try {
   assert.equal(await page.locator('meta[name="apple-mobile-web-app-title"]').getAttribute("content"), appName);
   const button = name => page.getByRole("button", { name, exact: true });
   const menu = page.getByRole("heading", {name:"Main menu",exact:true});
-  const exitDialog = page.getByRole("dialog", {name:"Exit session"});
-  async function leaveWithoutSaving() {
+  // Sessions save themselves, so Exit goes straight back to the menu.
+  async function leaveSession() {
     await button("Exit").click();
-    await exitDialog.or(menu).waitFor();
-    if (await exitDialog.isVisible()) await exitDialog.getByRole("button", {name:"Exit without saving"}).click();
     await menu.waitFor();
   }
+  // The titles and playback positions of sessions saved on this device.
+  const storedSessions = () => page.evaluate(() => new Promise((resolve, reject) => {
+    const open = indexedDB.open("sleevenote-sessions", 1);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const transaction = open.result.transaction(["sessions", "summaries"]);
+      const summaries = transaction.objectStore("summaries").getAll();
+      const snapshots = transaction.objectStore("sessions").getAll();
+      transaction.oncomplete = () => {
+        resolve(summaries.result.map((summary, i) => ({title:summary.title, position:snapshots.result[i]?.position})));
+        open.result.close();
+      };
+    };
+  }));
+  async function waitForSaved(test) {
+    for (let i = 0; i < 50; i++) {
+      if ((await storedSessions()).some(test)) return;
+      await page.waitForTimeout(100);
+    }
+    assert.fail(`No saved session matched: ${JSON.stringify(await storedSessions())}`);
+  }
   async function openNew() {
-    if (await button("Exit").isVisible()) await leaveWithoutSaving();
+    if (await button("Exit").isVisible()) await leaveSession();
     await button("New Session").click();
   }
   await page.getByRole("heading", {name:"Connect your music"}).waitFor();
@@ -476,33 +495,32 @@ try {
   await button("Direction").click();
   await button("Refresh session").click();
   await page.getByText("Session refreshed.").waitFor();
-  await button("Save").click();
-  const saveDialog = page.getByRole("dialog", {name:"Save session"});
-  assert.equal(await saveDialog.getByLabel("Session title").inputValue(), "Mellow pop");
+  // Without a name, the session is named after its direction, and it saves itself.
+  assert.equal(await button("Save").count(), 0);
+  const sessionName = page.getByLabel("Session name");
+  assert.equal(await sessionName.inputValue(), "");
+  assert.equal(await sessionName.getAttribute("placeholder"), "Mellow pop");
+  await page.getByRole("heading", {name:"Mellow pop",level:1}).waitFor();
+  await waitForSaved(item => item.title === "Mellow pop");
   const firstTitle = "Evening mix with mellow jazz";
-  await saveDialog.getByLabel("Session title").fill(firstTitle);
-  await saveDialog.getByRole("button", {name:"Save session"}).click();
-  await page.getByText("Session saved.", {exact:true}).waitFor();
+  await sessionName.fill(firstTitle);
+  await waitForSaved(item => item.title === firstTitle);
 
-  await page.evaluate(() => { window.playhead = 83; });
-  await button("Save").click();
-  await page.getByText("Session saved.", {exact:true}).waitFor();
-  assert.equal(await saveDialog.count(), 0);
-
-  const titleButton = page.getByRole("heading", {name:firstTitle,level:1}).getByRole("button");
+  const sessionHeading = page.getByRole("heading", {name:firstTitle,level:1});
   await page.setViewportSize({width:390,height:844});
-  const wrappedTitle = await titleButton.locator("span").evaluate(element => {
+  const wrappedTitle = await sessionHeading.locator("span").evaluate(element => {
     const lineHeight = parseFloat(getComputedStyle(element).lineHeight);
     return element.clientHeight > lineHeight && element.scrollHeight <= element.clientHeight + 1;
   });
   assert.ok(wrappedTitle);
   await page.setViewportSize({width:1366,height:768});
-  await titleButton.dblclick();
-  const renameDialog = page.getByRole("dialog", {name:"Rename session"});
-  await page.evaluate(() => { window.playhead = 120; });
-  await renameDialog.getByLabel("Session title").fill("Late night mix");
-  await renameDialog.getByRole("button", {name:"Rename session"}).click();
+  // Renaming saves the playback position along with the new name.
+  await page.evaluate(() => { window.playhead = 83; });
+  await sessionName.fill("Late night mix");
   await page.getByRole("heading", {name:"Late night mix",level:1}).waitFor();
+  await waitForSaved(item => item.title === "Late night mix" && item.position === 83);
+  // The earlier session was saved too, under its direction; renaming didn't make a copy.
+  assert.deepEqual((await storedSessions()).map(item => item.title).sort(), ["Late night mix", "Mellow pop"]);
   await page.setViewportSize({width:390,height:844});
   await page.reload();
   await button("Connect music").click();
@@ -544,10 +562,8 @@ try {
     req.postDataJSON().texts.some(text => text.startsWith("Song 8.")));
   await button("Skip").click();
   await queuedSignal;
-  await button("Exit").click();
-  await exitDialog.getByRole("button", {name:"Cancel"}).click();
   assert.equal(await page.evaluate(() => window.playingSong), true);
-  await leaveWithoutSaving();
+  await leaveSession();
   assert.equal(await page.evaluate(() => window.playingSong), false);
   await button("Load Session").click();
   assert.equal(await button("Delete session Late night mix").count(), 0);
@@ -556,7 +572,8 @@ try {
   await deleteDialog.getByRole("button", {name:"Cancel"}).click();
   await savedTile.dispatchEvent("pointerdown", {pointerType:"touch", isPrimary:true});
   await deleteDialog.getByRole("button", {name:"Delete session"}).click();
-  await page.getByText("No saved sessions yet.").waitFor();
+  await savedTile.waitFor({state:"detached"});
+  assert.deepEqual((await storedSessions()).map(item => item.title), ["Mellow pop"]);
   await button("Back to menu").click();
   await openNew();
   await config.locator(".source-select").click();
@@ -750,22 +767,14 @@ try {
   await page.getByText("3 songs in pool", {exact:true}).waitFor();
   assert.equal(await page.evaluate(() => window.queuedSong), trackBeforeRefresh);
 
-  await button("Save").click();
-  const catalogSave = page.getByRole("dialog", {name:"Save session"});
-  await catalogSave.getByRole("button", {name:"Save session"}).click();
-  await page.getByText("Session saved.", {exact:true}).waitFor();
-  await button("Exit").click();
-  await menu.waitFor();
-  assert.equal(await exitDialog.count(), 0);
+  await leaveSession();
   await button("Load Session").click();
   await page.getByRole("list", {name:"Saved sessions"}).getByRole("button", {name:/^Ambient synth for studying/}).click();
   await button("No source").waitFor();
   assert.equal(await button("No source").getAttribute("aria-pressed"), "true");
   assert.equal(await direction.inputValue(), "Ambient synth for studying");
   await direction.fill("More ambient synth");
-  await button("Exit").click();
-  await exitDialog.getByRole("button", {name:"Save and exit"}).click();
-  await menu.waitFor();
+  await leaveSession();
 
   // Smart mode with Up next. A new direction makes one plan call. Up next is chosen after 15 seconds
   // of play, at most one Claude call per song: ratings, notes and sliders never call, skips within
@@ -850,13 +859,9 @@ try {
 
   // Up next and the session's rules survive saving and loading.
   const savedNext = await upNextTitle();
-  await button("Save").click();
-  const smartSave = page.getByRole("dialog", {name:"Save session"});
-  await smartSave.getByRole("textbox").fill("Slice of life");
-  await smartSave.getByRole("button", {name:"Save session"}).click();
-  await page.getByText("Session saved.", {exact:true}).waitFor();
-  await button("Exit").click();
-  await menu.waitFor();
+  await button("Direction").click();
+  await page.getByLabel("Session name").fill("Slice of life");
+  await leaveSession();
   await button("Load Session").click();
   await page.getByRole("list", {name:"Saved sessions"}).getByRole("button", {name:/^Slice of life/}).click();
   await openQueue();
@@ -880,7 +885,7 @@ try {
   await smartToggle.click();
   await button("Direction").click();
   await page.unroute("**/api/smart");
-  await leaveWithoutSaving();
+  await leaveSession();
 
   assert.deepEqual(duplicateKeyErrors, []);
   console.log("Passed curation, playback, live recommendation settings, favorites, replay, playlists, smart mode, and saved-session checks.");

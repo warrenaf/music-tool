@@ -11,20 +11,15 @@ export function MusicConnection({connected, connect, ready, busy, retry}: {
   </button>;
 }
 
-export function Workspace({title, canSave, onSave, onExit, onRename, connection, destination, tabs, children, status, playing}: {
-  title: string; canSave: boolean; onSave: () => void; onExit: () => void; onRename?: () => void;
+export function Workspace({title, canExit, onExit, connection, destination, tabs, children, status, playing}: {
+  title: string; canExit: boolean; onExit: () => void;
   connection: ReactNode; destination: ReactNode; tabs: ReactNode; children: ReactNode; status: string; playing: boolean;
 }) {
   return <>
-    <header className="workspace-head"><h1 title={title}>{onRename ?
-      <button className="session-title" title={`${title} · Double-click to rename`} disabled={!canSave} onDoubleClick={onRename}
-        onClick={event=>{if (event.detail === 0 || (event.nativeEvent instanceof PointerEvent && event.nativeEvent.pointerType === "touch")) onRename();}}>
-        <span>{title}</span>
-      </button> : title}</h1>
+    <header className="workspace-head"><h1 className="session-title" title={title}><span>{title}</span></h1>
       <div className="workspace-actions">
         <div className="desktop-connection">{connection}{destination}</div>
-        <button onClick={onSave} disabled={!canSave}><Icon name="save" size={16}/>Save</button>
-        <button onClick={onExit} disabled={!canSave}><Icon name="exit" size={16}/>Exit</button>
+        <button onClick={onExit} disabled={!canExit}><Icon name="exit" size={16}/>Exit</button>
       </div>
     </header>
     {tabs}
@@ -32,7 +27,7 @@ export function Workspace({title, canSave, onSave, onExit, onRename, connection,
     <footer data-message={!!status}>
       <span role="status"><i className="status-dot" data-on={playing}/>{status || (playing ? "Playback active" : "Playback idle")}</span>
       <span className="footer-brand">{appName}</span>
-      <span className="footer-mark"><Icon name="folder" size={14}/>Sessions stored on this device</span>
+      <span className="footer-mark"><Icon name="folder" size={14}/>Sessions save automatically on this device</span>
     </footer>
   </>;
 }

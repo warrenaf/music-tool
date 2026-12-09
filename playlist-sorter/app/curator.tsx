@@ -35,6 +35,11 @@ const queueItem = (song: Song): QueueItem => ({song:song.attributes.playParams?.
   library:song.type === "library-songs" && !song.attributes.playParams?.catalogId,
   title:song.attributes.name, artist:song.attributes.artistName, key:songKey(song)});
 const defaultCatalogSetup: CatalogSetup = {enabled:false, direction:""};
+// A session without a name is named after its direction.
+function defaultTitle(direction: string) {
+  const text = direction.replace(/\s+/g, " ").trim();
+  return !text ? "Untitled session" : text.length > 60 ? `${text.slice(0, 59).trimEnd()}…` : text;
+}
 
 export default function Curator({player, access, onAuthorizationError, onDisconnect, connectionNotice, connectionBusy, nativeConnection, connection}: {
   connection: ReactNode;
@@ -60,8 +65,9 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
       if (Array.isArray(stored)) setStarred(new Set(stored.filter(key => typeof key === "string")));
     } catch { /* Keep favorites available in memory. */ }
   }, []);
-  const [title, setTitle] = useState<string>();
-  const [sessionDialog, setSessionDialog] = useState<{mode:"save" | "rename" | "exit"} | {mode:"delete"; item:SavedSession}>();
+  // What the listener typed in Session name; an empty name falls back to the direction.
+  const [name, setName] = useState("");
+  const [sessionDialog, setSessionDialog] = useState<{mode:"delete"; item:SavedSession}>();
   const [sources, setSources] = useState<Resource[]>([]);
   const [scope, setScope] = useState("library");
   const [categories, setCategories] = useState<SourceCategory[]>(["playlists"]);
@@ -88,6 +94,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   const [saved, setSaved] = useState<SavedSession[]>();
   const savedId = useRef<string | undefined>(undefined);
   const lastSaved = useRef<Snapshot | undefined>(undefined);
+  const savedTitle = useRef("");
   const resumePosition = useRef(0);
   const [session, setSession] = useState<Session>();
   const track = session?.current;
@@ -528,9 +535,9 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
       const next = choice.pick ? toCurrent(choice.session, choice.pick, choice.ranked) : {...choice.session, current:undefined, queue:[]};
       await switchTrack(next, signal, false);
       calledFor.current = plan && !planned && next.current ? songKey(next.current) : "";
-      savedId.current = undefined;
+      savedId.current = crypto.randomUUID();
       lastSaved.current = undefined;
-      setTitle(undefined);
+      saveFailed.current = false;
       setRequestDraft("");
       setTab("player");
       setScreen("session");
@@ -557,36 +564,58 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     });
   }
 
-  function save(name: string, exit = false) {
-    if (!session) return;
-    void run("Saving session…", async signal => {
-      const id = savedId.current ?? crypto.randomUUID();
-      const playhead = session.current && loaded.current === songKey(session.current)
-        ? player?.currentPlaybackTime ?? 0 : resumePosition.current;
-      const position = Number.isFinite(playhead) ? Math.max(0, playhead) : 0;
-      const snapshot = {session, sources, categories, scope, term, prompt, position, settings, catalogSetup};
-      const summary = await sessions.saveSession(id, snapshot, name);
-      signal.throwIfAborted();
-      lastSaved.current = snapshot;
-      savedId.current = id;
-      setTitle(summary.title);
-      if (exit) {
-        await leaveSession(signal);
-        return;
+  // Sessions save themselves: shortly after any change, every 30 seconds while a song plays (to
+  // keep the playback position), when the app is hidden, and on Exit. Saves run one at a time.
+  const saving = useRef(Promise.resolve());
+  const saveFailed = useRef(false);
+  const sessionTitle = name.trim() || defaultTitle(session?.prompt ?? selectedDirection);
+  function unchanged() {
+    const saved = lastSaved.current;
+    return !!saved && saved.session === session && saved.sources === sources && saved.prompt === prompt
+      && saved.settings === settings && saved.catalogSetup === catalogSetup && savedTitle.current === sessionTitle;
+  }
+  function persist() {
+    const id = savedId.current;
+    if (!session || !id) return saving.current;
+    const playhead = session.current && loaded.current === songKey(session.current)
+      ? player?.currentPlaybackTime ?? 0 : resumePosition.current;
+    const position = Number.isFinite(playhead) ? Math.max(0, playhead) : 0;
+    const snapshot = {session, sources, categories, scope, term, prompt, position, settings, catalogSetup};
+    const title = sessionTitle;
+    saving.current = saving.current.then(async () => {
+      try {
+        await sessions.saveSession(id, snapshot, title);
+        if (savedId.current !== id) return;
+        lastSaved.current = snapshot;
+        savedTitle.current = title;
+        saveFailed.current = false;
+      } catch (error) {
+        console.error("Autosave failed:", error);
+        if (!saveFailed.current) setMessage("This session couldn’t be saved on this device. It will try again.");
+        saveFailed.current = true;
       }
-      setSessionDialog(undefined);
-      setMessage("Session saved.");
     });
+    return saving.current;
   }
-
-  function saveOrPrompt() {
-    if (savedId.current && title !== undefined) {
-      save(title);
-      return;
-    }
-    setMessage("");
-    setSessionDialog({mode:"save"});
-  }
+  const persistLatest = useRef(persist);
+  persistLatest.current = persist;
+  useEffect(() => {
+    if (screen !== "session" || !session || unchanged()) return;
+    const timer = setTimeout(() => void persistLatest.current(), 1000);
+    return () => clearTimeout(timer);
+  });
+  useEffect(() => {
+    if (screen !== "session") return;
+    const hidden = () => { if (document.visibilityState === "hidden") void persistLatest.current(); };
+    const timer = playing ? setInterval(() => void persistLatest.current(), 30_000) : undefined;
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("pagehide", hidden);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", hidden);
+      window.removeEventListener("pagehide", hidden);
+    };
+  }, [screen, playing]);
 
   async function leaveSession(signal: AbortSignal) {
     stopFill();
@@ -596,38 +625,19 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     if (workspace.current && document.fullscreenElement === workspace.current) await document.exitFullscreen();
     await switchTrack(undefined, signal, false);
     setFullscreen(undefined);
-    setTitle(undefined);
+    setName("");
     setRequestDraft("");
     setSessionDialog(undefined);
     savedId.current = undefined;
     lastSaved.current = undefined;
+    savedTitle.current = "";
     setScreen("menu");
   }
 
   function exitSession() {
-    const saved = lastSaved.current;
-    if (saved && saved.session === session && saved.sources === sources && saved.prompt === prompt
-        && saved.settings === settings && saved.catalogSetup === catalogSetup) {
-      void run("Exiting session…", leaveSession);
-    } else {
-      setMessage("");
-      setSessionDialog({mode:"exit"});
-    }
-  }
-
-  function rename(name: string) {
-    const id = savedId.current;
-    if (!id) {
-      setTitle(name);
-      setSessionDialog(undefined);
-      return;
-    }
-    void run("Renaming session…", async () => {
-      const summary = await sessions.renameSession(id, name);
-      if (!summary) throw Error("This saved session could not be found.");
-      setTitle(summary.title);
-      setSessionDialog(undefined);
-      setMessage("Session renamed.");
+    void run("Exiting session…", async signal => {
+      await persist();
+      await leaveSession(signal);
     });
   }
 
@@ -651,6 +661,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
       const stored = await sessions.loadSession(id);
       if (!stored) throw Error("This saved session could not be found.");
       const {snapshot, title} = stored;
+      await saving.current;
       await switchTrack(snapshot.session, signal, false);
       resumePosition.current = snapshot.position;
       savedId.current = id;
@@ -664,7 +675,8 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
       const restoredCatalog = catalog ? {enabled:catalog.enabled, direction:catalog.direction.trim() || catalog.selection?.query || ""} : defaultCatalogSetup;
       setCatalogSetup(restoredCatalog);
       setRequestDraft(snapshot.session.upNext?.request ?? snapshot.session.nextRequest ?? "");
-      setTitle(title);
+      setName(title === defaultTitle(snapshot.prompt) ? "" : title);
+      savedTitle.current = title;
       const prior = snapshot.settings;
       const legacyVariability = prior?.variability ?? (snapshot.draftVariability ?? snapshot.session.variability ?? 50) / 100;
       const restoredSettings = {
@@ -768,6 +780,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   })();
   const configuration = <ConfigurationPanel mode={inSession ? "session" : "new"} sources={sources} catalogSetup={catalogSetup} varietyNotes={varietyNotes}
     prompt={catalogSetup.enabled ? catalogSetup.direction : prompt} settings={settings}
+    name={name} namePlaceholder={defaultTitle(session?.prompt ?? selectedDirection)} onName={setName}
     busy={disabled} ready={ready}
     onSources={()=>{setMessage(""); setSourcePicker(true);}}
     onSourceMode={enabled=>setCatalogSetup(previous=>({...previous, enabled}))}
@@ -797,9 +810,8 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
         {nativeConnection && <p>To switch Apple Music accounts, change the account on your iPhone before reconnecting.</p>}
       </div>
     </FlowPage>}
-    {inSession && <Workspace title={title ?? "Untitled session"} connection={connection} destination={destination} canSave={!!session && !disabled}
-      onSave={saveOrPrompt} onExit={exitSession}
-      onRename={session ? ()=>{setMessage(""); setSessionDialog({mode:"rename"});} : undefined}
+    {inSession && <Workspace title={sessionTitle} connection={connection} destination={destination} canExit={!!session && !disabled}
+      onExit={exitSession}
       playing={playing} status={busy || message || playlist.notice || connectionNotice}
       tabs={<nav className="tabs" aria-label="Dashboard panels">
         {(["player","configuration","management"] as const).map((key,i)=><button key={key} aria-pressed={tab === key} onClick={()=>setTab(key)}>
@@ -847,16 +859,9 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
         </form>
       </section>
     </Workspace>}
-    {sessionDialog && <SessionDialog mode={sessionDialog.mode}
-      title={sessionDialog.mode === "delete" ? sessionDialog.item.title : title ?? session?.prompt ?? ""}
-      busy={!!busy} message={busy || message} named={!!savedId.current}
+    {sessionDialog && <SessionDialog title={sessionDialog.item.title} busy={!!busy} message={busy || message}
       onClose={()=>{setSessionDialog(undefined); setMessage("");}}
-      onDiscard={()=>void run("Exiting session…", leaveSession)}
-      onSubmit={name=>{
-        if (sessionDialog.mode === "delete") remove(sessionDialog.item.id);
-        else if (sessionDialog.mode === "rename") rename(name);
-        else save(name, sessionDialog.mode === "exit");
-      }}/>}
+      onDelete={()=>remove(sessionDialog.item.id)}/>}
     {sourcePicker && <SourcePicker sources={sources} scope={scope} categories={categories} term={term} results={results}
       busy={!!busy} connected={!!access} message={busy || message} onClose={()=>setSourcePicker(false)} onSources={setSources}
       onScope={value=>{setScope(value); setResults([]);}} onCategories={value=>{setCategories(value); setResults([]);}}

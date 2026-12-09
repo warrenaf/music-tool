@@ -87,10 +87,10 @@ export const guideTopics: Topic[] = [
     {title:"Choose a destination", text:"Choose a destination playlist with the playlist button at the top of the session, or in Management on a phone."},
     {title:"Add songs", text:"Choose Add to playlist in Player to add the playing song. It shows when the song is already in the playlist."},
   ]},
-  {title:"Saving sessions", summary:"Save, rename, load and delete sessions.", steps:[
-    {title:"Save", text:"Choose Save at the top to keep the session: its history, ratings, queue, settings and smart rules. Name it the first time; later saves update it."},
-    {title:"Rename and exit", text:"Double-click or tap the session title to rename it. Exit returns to the main menu and offers to save first."},
-    {title:"Load and delete", text:"Load Session on the main menu lists saved sessions, with a search box. Press and hold, or right-click, a session to delete it. Sessions are saved on this device."},
+  {title:"Saving sessions", summary:"Name, load and delete sessions.", steps:[
+    {title:"Saved automatically", text:"Every session saves itself as you go: its history, ratings, queue, settings, smart rules and where you were in the song. There’s no Save button, and Exit returns to the main menu without losing anything."},
+    {title:"Name a session", text:"Type a name in Session name, in Configuration → Direction, when you create a session or at any time during it. Until you name it, a session is named after its direction."},
+    {title:"Load and delete", text:"Load Session on the main menu lists your sessions, most recent first, with a search box. Press and hold, or right-click, a session to delete it. Sessions are saved on this device."},
   ]},
   {title:"iPhone and offline", summary:"Background playback and downloaded music.", steps:[
     {title:"Locked phone", text:"On iPhone, music keeps playing when you lock the phone or leave the app. Distillate lines up about an hour of picks ahead. When you come back, it catches up and shows how many songs played."},
