@@ -24,7 +24,7 @@ const fake = createServer((req, res) => {
       words: [{name: "TV Size", weight: -2}], fits: ["Anime. J-Pop. Acoustic ballad. 2010s."], misfits: ["Anime. Rock. Opening theme."],
       searches: ["Goose house Hikaru Nara", "ZONE secret base", 7]};
     const text = updating
-      ? JSON.stringify({scores: [{index: 0, score: 9}, {index: 1, score: 2}, {index: 7, score: 10}], rules: {...rules, searches: ["Aimer Kataomoi"]}})
+      ? JSON.stringify({scores: [{index: 0, score: 9, energy: 3}, {index: 1, score: 2, energy: 12}, {index: 7, score: 10, energy: 8}], rules: {...rules, searches: ["Aimer Kataomoi"]}})
       : JSON.stringify({rules, playlists: ["sad anime"]});
     res.writeHead(200, {"content-type": "application/json"});
     res.end(JSON.stringify({id: "msg_test", type: "message", role: "assistant", model: body.model, stop_reason: "end_turn",
@@ -82,6 +82,7 @@ try {
     songs: [{name: "Hikaru Nara", artist: "Goose house", genres: ["Anime"], year: "2014"}, {name: "Unravel", artist: "TK"}]});
   const updated = await update.json();
   assert.deepEqual(updated.scores, [9, 2], "out-of-range indexes are ignored");
+  assert.deepEqual(updated.energies, [3, 10], "energy estimates come back per song, clamped to 0–10");
   assert.deepEqual(updated.rules.searches, ["Aimer Kataomoi"], "revised rules replace the old ones");
   const prompt = requests.at(-1).body.messages[0].content;
   assert.match(prompt, /Lemon – Kenshi Yonezu \| rated 9\/10, note: more like this/);

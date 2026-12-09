@@ -329,6 +329,7 @@ footer>span {display:flex;align-items:center;gap:8px;min-width:0;overflow-wrap:a
 }
 .recommendation-bar input:hover:not(:disabled) {border-color:#9edbff91;box-shadow:inset 1px 0 #d0f0ff3b,0 0 14px var(--glow)}
 .recommendation-bar input:disabled {cursor:default}
+.variety-notes {margin:0;padding:0 var(--pad) var(--space);list-style:none;display:grid;gap:4px;color:var(--accent);font-size:11px}
 .smart-mode {display:flex;align-items:center;gap:12px;padding:0 var(--pad) var(--space);color:var(--muted);font-size:12px}
 .smart-mode button {flex:none}
 .smart-mode button[aria-pressed=true] {border-color:#5483a5;background:#20415c;color:var(--accent)}

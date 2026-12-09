@@ -19,10 +19,24 @@ export type SessionRules = {
   misfits: string[];
   /** Apple Music searches still worth running, newest ideas first. */
   searches: string[];
+  /**
+   * What the direction itself says about variety. These come from the listener's own words and
+   * override the variety sliders; artist and genre weights never do.
+   */
+  focus: Focus;
+};
+export type Focus = {
+  /** Artists the listener explicitly limited the session to ("only Radiohead"). Empty otherwise. */
+  onlyArtists: string[];
+  /** The listener explicitly asked for the same artists repeatedly, such as a deep dive into one artist. */
+  artistRepeats: boolean;
+  /** Apple Music genres the direction is about. The genre variety limit doesn't apply to them. */
+  genres: string[];
 };
 export type SmartPlan = {rules: SessionRules; playlists: string[]};
 
-export const emptyRules = (): SessionRules => ({artists: [], genres: [], eras: [], words: [], fits: [], misfits: [], searches: []});
+export const emptyFocus = (): Focus => ({onlyArtists: [], artistRepeats: false, genres: []});
+export const emptyRules = (): SessionRules => ({artists: [], genres: [], eras: [], words: [], fits: [], misfits: [], searches: [], focus: emptyFocus()});
 
 const limits = {artists: 30, genres: 8, eras: 4, words: 10, fits: 4, misfits: 3, searches: 12};
 const text = (value: unknown, length = 120) => typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, length) : "";
@@ -56,6 +70,16 @@ export function cleanRules(value: unknown): SessionRules {
     fits: cleanStrings(rules.fits, limits.fits, 200),
     misfits: cleanStrings(rules.misfits, limits.misfits, 200),
     searches: cleanStrings(rules.searches, limits.searches, 100),
+    focus: cleanFocus(rules.focus),
+  };
+}
+
+function cleanFocus(value: unknown): Focus {
+  const focus = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  return {
+    onlyArtists: [...new Set(cleanStrings(focus.onlyArtists, 10, 80))],
+    artistRepeats: focus.artistRepeats === true,
+    genres: [...new Set(cleanStrings(focus.genres, 4, 60))],
   };
 }
 
@@ -70,8 +94,10 @@ export const rulesSchema = {
     eras: {type: "array", items: {type: "object", properties: {from: {type: "integer"}, to: {type: "integer"}, weight: {type: "integer"}},
       required: ["from", "to", "weight"], additionalProperties: false}},
     words: weightedSchema, fits: stringsSchema, misfits: stringsSchema, searches: stringsSchema,
+    focus: {type: "object", properties: {onlyArtists: stringsSchema, artistRepeats: {type: "boolean"}, genres: stringsSchema},
+      required: ["onlyArtists", "artistRepeats", "genres"], additionalProperties: false},
   },
-  required: ["artists", "genres", "eras", "words", "fits", "misfits", "searches"],
+  required: ["artists", "genres", "eras", "words", "fits", "misfits", "searches", "focus"],
   additionalProperties: false,
 };
 

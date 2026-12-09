@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AppleError, type MusicPlayer, type QueueItem, type Song } from "../lib/music";
 import { onModelLoading } from "../lib/embeddings";
 import { usingDownloads } from "../lib/downloads";
-import { catalogPool, picks, replayTrack, requestPick, skipFeedback, smartStep, surprise, tasteMark, type Feedback } from "../lib/curator";
+import { catalogPool, pickHistory, picks, replayTrack, requestPick, skipFeedback, smartStep, surprise, tasteMark, type Feedback } from "../lib/curator";
 import OutputDialog from "./output-dialog";
 import { usePlaylistOutput } from "./use-playlist-output";
 import WritingDrawer from "./writing-drawer";
@@ -17,6 +17,7 @@ import { Icon } from "./instruments";
 import { Workspace } from "./console";
 import SessionDialog from "./session-dialog";
 import QueueDialog, { type QueueEntry } from "./queue-dialog";
+import { dueShare, normalize, varietyFocus, varietyOverrides } from "../lib/variety";
 import SavedSessions from "./saved-sessions";
 import { FlowPage, MainMenu, SessionGuide } from "./session-flow";
 import { type CatalogSetup, type SavedSession, type Session, type Snapshot } from "../lib/sessions";
@@ -108,6 +109,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   // Up next is chosen in the background. calledFor remembers the song during which Smart mode
   // last called Claude, so automatic work makes at most one call per song.
   const filling = useRef<AbortController | null>(null);
+  const relaxNoted = useRef(false);
   const calledFor = useRef("");
   function stopFill() { filling.current?.abort(); filling.current = null; }
   /** What Up next was chosen from: direction, settings and explicit feedback. */
@@ -287,23 +289,45 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     const instructions = base.prompt;
     const outside = fromPool ? 0 : settings.outside;
     const replay = fromPool ? 0 : settings.replay;
-    const repeat = replay > 0 && Math.random() < replay ? replayTrack(feedback, pool, settings, starred) : undefined;
-    const discover = () => surprise(pool, seen, instructions, feedback, base.queue, access, signal, settings, starred, false, memory);
-    const fresh = () => picks(pool, seen, instructions, feedback, signal, settings, starred, pool, false, memory);
-    const playOutside = !repeat && replay < 1 && outside > 0 && Math.random() < outside;
+    // Replays and outside picks are spread evenly at the share the settings ask for.
+    const shares = pickHistory(feedback, pool);
+    const repeat = dueShare(replay, shares.map(item => item.replay)) ? replayTrack(feedback, pool, settings, starred) : undefined;
+    // Songs that play before this pick (a request, then queued songs) count toward the variety limits.
+    const ahead = [...(base.upNext?.request ? [base.upNext.song] : []), ...base.manual].map(song => ({song, queued:true}));
+    const played = [...feedback, ...ahead];
+    const discover = () => surprise(pool, seen, instructions, played, base.queue, access, signal, settings, starred, false, memory);
+    const fresh = () => picks(pool, seen, instructions, played, signal, settings, starred, pool, false, memory);
+    const playOutside = !repeat && replay < 1 && dueShare(outside, shares.filter(item => !item.replay).map(item => item.outside));
     let ranked: Awaited<ReturnType<typeof picks>> = [];
-    let pick = repeat;
+    type Candidate = {song: Song; vibe?: string; relaxed?: boolean} | undefined;
+    let pick: Candidate = repeat;
     if (!pick && replay < 1) {
-      if (playOutside) pick = await discover();
+      // A pick past the artist limit is kept only if no other source has one within it.
+      let strained: Candidate;
+      const within = (candidate: Candidate) => {
+        if (!candidate?.relaxed) return candidate;
+        strained ??= candidate;
+        return undefined;
+      };
+      if (playOutside) pick = within(await discover());
       if (!pick && outside < 1) {
         ranked = await fresh();
-        pick = ranked.shift();
+        pick = within(ranked.shift());
       }
-      if (!pick && !playOutside && outside > 0) pick = await discover();
+      if (!pick && !playOutside && outside > 0) pick = within(await discover());
+      pick ??= strained;
     }
     signal.throwIfAborted();
     const chosen: Pick | undefined = pick && {song:pick.song, vibe:pick.vibe, rating:repeat?.rating, note:repeat?.note};
+    if (pick?.relaxed) noteRelaxed();
     return {session, pick:chosen, ranked:ranked.map(item => item.song)};
+  }
+
+  /** Says once per session when the pool has too few artists for the Artist Variability limit. */
+  function noteRelaxed() {
+    if (relaxNoted.current) return;
+    relaxNoted.current = true;
+    setMessage("This session doesn’t have enough different artists for your Artist Variability setting, so artists repeat sooner.");
   }
 
   /** Chooses Up next in the background. Changes made meanwhile are kept; only Up next, the pool and Smart memory are added. */
@@ -566,6 +590,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
 
   async function leaveSession(signal: AbortSignal) {
     stopFill();
+    relaxNoted.current = false;
     ahead.current?.abort();
     sentAhead.current = [];
     if (workspace.current && document.fullscreenElement === workspace.current) await document.exitFullscreen();
@@ -735,7 +760,13 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     setMessage("");
     setScreen("menu");
   }
-  const configuration = <ConfigurationPanel mode={inSession ? "session" : "new"} sources={sources} catalogSetup={catalogSetup}
+  // The session's direction, as Claude read it and as phrase matching reads it, can lift variety limits.
+  const varietyNotes = !session ? [] : (() => {
+    const smartFocus = session.smart?.direction === session.prompt ? session.smart.rules.focus : undefined;
+    const names = new Map(session.pool.flatMap(song => (song.attributes.genreNames ?? []).map(name => [normalize(name), name] as const)));
+    return varietyOverrides(varietyFocus(session.prompt, session.pool, smartFocus), genre => names.get(genre) ?? genre);
+  })();
+  const configuration = <ConfigurationPanel mode={inSession ? "session" : "new"} sources={sources} catalogSetup={catalogSetup} varietyNotes={varietyNotes}
     prompt={catalogSetup.enabled ? catalogSetup.direction : prompt} settings={settings}
     busy={disabled} ready={ready}
     onSources={()=>{setMessage(""); setSourcePicker(true);}}

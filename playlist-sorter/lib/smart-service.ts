@@ -66,19 +66,23 @@ const engine = `Distillate plays songs from the Apple Music catalog for a listen
 - fits: up to 4 descriptions of songs that fit, written like the engine's song lines, which look like "Hikaru Nara. Goose house. Hikaru Nara - Single. Anime. J-Pop. 2014, 2010s." Use genre, album-type and era words that appear in real metadata, not only mood words.
 - misfits: up to 3 descriptions in the same style of songs that don't fit.
 - searches: up to 12 Apple Music searches, each an artist name or "song title artist", for real released recordings that fit and haven't been suggested yet. Apple Music search matches only titles, artists and albums.
+- focus: what the listener's own words say about variety. The listener also sets variety sliders that limit how often one artist or genre can play, and focus is the only way to lift those limits, so fill it only from what the direction or the listener's notes explicitly say, never from your own guesses:
+  - onlyArtists: the artists the listener limited the session to, as in "only Radiohead" or "just Taylor Swift and Paramore". Leave it empty for "songs like Radiohead" or when artists are only examples.
+  - artistRepeats: true only when the listener asks for many songs by the same artists, as in "a deep dive into Björk" or "a Beatles marathon".
+  - genres: Apple Music genres the direction is about, as in "J-Pop" for "J-pop ballads" or "Anime" for songs from anime. Leave it empty when the direction is about a mood or scene rather than a genre.
 
-Weights add up, so use 3 only for a defining artist or genre and keep most weights at 1 or 2. Use negative weights for things the listener rejected.`;
+Weights add up, so use 3 only for a defining artist or genre and keep most weights at 1 or 2. Use negative weights for things the listener rejected. Weights rank songs but can't make an artist play more often than the listener's variety limit allows, so spread positive weights across every artist that fits rather than relying on one.`;
 
 const planSystem = `${engine}
 
-A listener has given a new direction. Return the first set of rules for it, plus up to 3 short phrases (2 to 4 words) that would find fitting Apple Music editorial playlists, such as "sad anime" or "city pop essentials". If the listener names artists or songs, include them. If they ask for only one artist, keep every search to that artist and weight other artists negatively. Write names the way Apple Music lists them (for example, Japanese artists usually in Latin letters or their official spelling).`;
+A listener has given a new direction. Return the first set of rules for it, plus up to 3 short phrases (2 to 4 words) that would find fitting Apple Music editorial playlists, such as "sad anime" or "city pop essentials". If the listener names artists or songs, include them. If they ask for only one artist, keep every search to that artist, weight other artists negatively and set focus.onlyArtists. Write names the way Apple Music lists them (for example, Japanese artists usually in Latin letters or their official spelling).`;
 
 const updateSystem = `${engine}
 
 You are updating a session in progress. You receive the direction, the current rules, the session so far, and songs the engine is considering that you haven't rated.
 
-1. Rate each song from 0 (clearly wrong) to 10 (a perfect fit) for this direction and this listener. Use what you know about the recording: its sound, mood, lyrics, and where it is known from (an anime, film or game). If you don't know a song, judge from the artist, album and genre, and keep the score between 3 and 6 unless those clearly fit or clearly don't.
-2. Return revised rules that replace the current ones. Keep what still works, and change the rules to reflect the listener's ratings, notes, skips and stars: raise artists, genres, eras and words the listener liked, lower or add negative weights for those they rated low or skipped, and rewrite fits and misfits if the feedback shows what they want more precisely. Only treat a skip as a dislike when it repeats a pattern. Drop searches that have been used and add new ones.`;
+1. Rate each song from 0 (clearly wrong) to 10 (a perfect fit) for this direction and this listener, and estimate its energy from 0 (slow, quiet and calm) to 10 (fast, loud and intense), regardless of fit. The listener's Energy setting uses these estimates, since the engine can't hear tempo. Use what you know about the recording: its sound, mood, lyrics, and where it is known from (an anime, film or game). If you don't know a song, judge from the artist, album and genre, and keep the score between 3 and 6 unless those clearly fit or clearly don't.
+2. Return revised rules that replace the current ones. Keep what still works, and change the rules to reflect the listener's ratings, notes, skips and stars: raise artists, genres, eras and words the listener liked, lower or add negative weights for those they rated low or skipped, and rewrite fits and misfits if the feedback shows what they want more precisely. Only treat a skip as a dislike when it repeats a pattern. Drop searches that have been used and add new ones. Keep focus as it is unless the listener's notes change what they asked for.`;
 
 // ---- Claude calls ----------------------------------------------------------------------------
 const planSchema = {
@@ -89,8 +93,8 @@ const planSchema = {
 const updateSchema = {
   type: "object",
   properties: {
-    scores: {type: "array", items: {type: "object", properties: {index: {type: "integer"}, score: {type: "integer"}},
-      required: ["index", "score"], additionalProperties: false}},
+    scores: {type: "array", items: {type: "object", properties: {index: {type: "integer"}, score: {type: "integer"}, energy: {type: "integer"}},
+      required: ["index", "score", "energy"], additionalProperties: false}},
     rules: rulesSchema,
   },
   required: ["scores", "rules"], additionalProperties: false,
@@ -133,12 +137,14 @@ export async function updateSession({direction, rules, history, songs}: UpdateRe
   }, {signal});
   const result = json(message);
   const scores = new Array<number | null>(songs.length).fill(null);
+  const energies = new Array<number | null>(songs.length).fill(null);
   for (const item of Array.isArray(result.scores) ? result.scores : []) {
     if (Number.isInteger(item?.index) && item.index >= 0 && item.index < songs.length && Number.isFinite(item.score)) {
       scores[item.index] = Math.max(0, Math.min(10, item.score));
+      if (Number.isFinite(item.energy)) energies[item.index] = Math.max(0, Math.min(10, item.energy));
     }
   }
-  return {scores, rules: cleanRules(result.rules)};
+  return {scores, energies, rules: cleanRules(result.rules)};
 }
 
 // ---- Request validation ----------------------------------------------------------------------

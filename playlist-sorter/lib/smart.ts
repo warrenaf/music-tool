@@ -45,7 +45,7 @@ export function smartReady() {
   return status.state === "ready";
 }
 
-type Reply = {plan?: SmartPlan; rules?: SessionRules; scores?: (number | null)[]; remaining?: number; limit?: number; code?: string; available?: boolean};
+type Reply = {plan?: SmartPlan; rules?: SessionRules; scores?: (number | null)[]; energies?: (number | null)[]; remaining?: number; limit?: number; code?: string; available?: boolean};
 async function call(body: object, signal: AbortSignal, timeout: number): Promise<Reply | undefined> {
   try {
     const response = await backendFetch("/api/smart", {
@@ -122,7 +122,7 @@ export async function smartPlan(direction: string, signal: AbortSignal): Promise
 export const cachedPlan = (direction: string) => plans.get(directionKey(direction));
 
 /**
- * Rates songs (0–10) and returns revised rules after the listener's feedback, or undefined to
+ * Rates songs (0–10) for fit and energy and returns revised rules after the listener's feedback, or undefined to
  * carry on locally. history lines describe the session so far, oldest first.
  */
 export async function smartUpdate(direction: string, rules: SessionRules, history: string[], songs: Song[], signal: AbortSignal) {
@@ -133,5 +133,10 @@ export async function smartUpdate(direction: string, rules: SessionRules, histor
       genres: a.genreNames?.filter(genre => genre !== "Music"), year: a.releaseDate?.slice(0, 4)})),
   }, signal, 15000);
   if (!reply?.rules || !Array.isArray(reply.scores) || reply.scores.length !== Math.min(songs.length, 24)) return undefined;
-  return {scores: reply.scores, rules: cleanRules(reply.rules)};
+  // Energy estimates are optional, so an older server still works.
+  const energies = songs.slice(0, 24).map((_, i) => {
+    const value = reply.energies?.[i];
+    return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(10, value)) : null;
+  });
+  return {scores: reply.scores, energies, rules: cleanRules(reply.rules)};
 }

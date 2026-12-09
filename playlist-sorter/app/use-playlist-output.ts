@@ -36,6 +36,15 @@ export function usePlaylistOutput(access: MusicAccess | null, track: Song | unde
     };
   }, [access]);
 
+  // Results such as "Added to …" are brief: the status bar shows them only when nothing else is
+  // showing, so a notice that stayed would come back after every other message.
+  useEffect(() => {
+    if (!notice || loadingPicker) return;
+    const timer = setTimeout(() => setNotice(""), 4000);
+    return () => clearTimeout(timer);
+  }, [notice, loadingPicker]);
+  useEffect(() => setNotice(""), [track]);
+
   const playlistId = output?.id;
   useEffect(() => {
     const api = library.current;

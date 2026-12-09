@@ -339,7 +339,7 @@ try {
     assert.equal(await button(action).count(), 0);
   }
   await button("Info").click();
-  await page.getByText(/slowest tracks.*full tempo range/).waitFor();
+  await page.getByText(/calmest songs on offer.*whole range/).waitFor();
   assert.equal(await button("Info").getAttribute("aria-expanded"), "true");
   await button("Info").click();
   const setting = name => page.getByRole("slider", {name,exact:true});
@@ -348,8 +348,9 @@ try {
   const outside = setting("Outside the pool");
   const replay = setting("Replay frequency");
   const energy = setting("Energy");
-  assert.equal(await outside.inputValue(), "0");
+  assert.equal(await outside.inputValue(), "0.25");
   assert.equal(await replay.inputValue(), "0");
+  await outside.fill("0");
   const sliderBounds = await artistVariability.boundingBox();
   assert.ok(sliderBounds.width >= 44 && sliderBounds.height > 240);
   await page.mouse.click(sliderBounds.x + sliderBounds.width / 2, sliderBounds.y + sliderBounds.height * 0.1);
@@ -431,6 +432,8 @@ try {
   await page.getByRole("heading", {name:"Song 8",exact:true}).waitFor();
   await button("Add to playlist").click();
   await page.getByText("Added to Archive.", {exact:true}).waitFor();
+  // The result clears itself, so it doesn't return whenever another message ends.
+  await page.getByText("Added to Archive.", {exact:true}).waitFor({state:"detached", timeout:6000});
   assert.deepEqual(writes[1], {path:"/v1/me/library/playlists/Archive/tracks", track:{id:"c8",type:"songs"}});
   assert.equal(playlistReads.Archive, 2);
   await button("Rate 9 out of 10").click();
@@ -606,11 +609,36 @@ try {
     assert.equal(categories.size, count);
   }
 
+  // Artist Variability is a limit: at 0.5 no artist plays more than 3 times in any 12 songs, even
+  // when every song is rated 10, which favors hearing the same artists again.
+  await openNew();
+  await button("Settings").click();
+  await artistVariability.fill("0.5");
+  await genreVariability.fill("0");
+  await outside.fill("0");
+  await replay.fill("0");
+  await button("Direction").click();
+  await button("Create new session").click();
+  await page.waitForFunction(() => window.playingSong === true);
+  const capped = [];
+  for (let index = 0; index < 12; index++) {
+    const id = await page.evaluate(() => window.queuedSong);
+    capped.push(mixSongs.find(song => song.id === id).attributes.artistName);
+    if (index === 11) break;
+    await button("Rate 10 out of 10").click();
+    await button("Skip").click();
+    await page.waitForFunction(previous => window.queuedSong !== previous, id);
+  }
+  const perArtist = capped.reduce((counts, name) => counts.set(name, (counts.get(name) ?? 0) + 1), new Map());
+  assert.ok(Math.max(...perArtist.values()) <= 3, "at most 3 songs by one artist in 12: " + capped.join(", "));
+
   // Hold every other scoring input constant and provide distinct slow and fast tempo cues.
   await page.evaluate(() => { window.originalRandom = Math.random; });
   await page.route("**/__test/embed", async route => {
     const {texts} = route.request().postDataJSON();
     const vectors = texts.map(text => {
+      // The direction matches no genre better than another, so only the tempo cues differ.
+      if (text === "Music") return [0,0,0];
       if (text.startsWith("slow tempo") || /\. Pop(?:\.|$)/.test(text)) return [0,1,0];
       if (text.startsWith("fast tempo") || /\. Rock(?:\.|$)/.test(text)) return [0,0,1];
       return [1,0,0];

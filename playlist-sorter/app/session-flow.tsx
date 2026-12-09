@@ -66,9 +66,10 @@ export const guideTopics: Topic[] = [
     {title:"Refresh session", text:"After changing sources or the description, choose Refresh session to rebuild the pool. Changes in Settings don’t need a refresh."},
   ]},
   {title:"Session settings", summary:"Tune variety, energy and replays.", steps:[
-    {title:"Variety", text:"In Configuration → Settings, Artist Variability and Genre Variability set how adventurous picks are. At 0 the session sticks with artists and genres you’ve heard. At 1 it prefers new ones."},
-    {title:"Energy", text:"Energy sets the tempo. 0 aims for the slowest tracks, 1 for the fastest, and 0.5 explores the full range."},
-    {title:"Outside the pool and replays", text:"Outside the pool sets how often picks come from beyond your sources. Replay frequency brings back songs you starred: 0 plays only new songs and 1 only replays starred ones."},
+    {title:"Variety", text:"In Configuration → Settings, Artist Variability limits how often one artist plays: no limit at 0, 3 songs in any 12 at 0.5, and no repeats while other artists remain at 1. Genre Variability works the same way, more loosely."},
+    {title:"Your direction comes first", text:"When your direction asks for one artist, repeats or a genre, it overrides the matching limit, and Settings says so. Smart recommendations and ratings only choose among songs inside the limits, so they never override a setting."},
+    {title:"Energy", text:"Energy sets how calm or intense songs are. 0 aims for the calmest songs on offer, 1 for the most intense, and 0.5 explores the whole range. With Smart recommendations on, Claude judges each song’s energy."},
+    {title:"Outside the pool and replays", text:"Outside the pool sets the share of picks from beyond your sources, and Replay frequency the share that replays songs you starred or rated highly. At 0.5, every other pick is one of them. Replays wait at least 8 songs."},
     {title:"When changes apply", text:"Changes apply from the next pick. The song already chosen as Up next stays until you open Queue and choose Refresh. The info button in Settings explains each setting."},
   ]},
   {title:"Playing and rating", summary:"Skips, ratings, notes and stars.", steps:[

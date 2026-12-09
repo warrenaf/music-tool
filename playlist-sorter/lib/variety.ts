@@ -60,3 +60,81 @@ export function repeatRules(prompt: string) {
   const genre = /\b(?:genre twice in a row|different genres|rotate genres|alternate genres|switch genres|back to back genres|same genre back to back)\b/.test(text);
   return {artist, avoidArtist, onlyArtist, genre};
 }
+
+// ---- Variety limits ------------------------------------------------------------------------------
+// The variety sliders are limits, not score adjustments: picks are ranked only among songs inside
+// them, so Claude's rules and ratings can never outweigh a setting. The direction's own statements
+// ("only Radiohead", "a J-Pop night") come first and lift the limits they contradict.
+
+/** Limits count the last 12 songs, the one being chosen included. */
+export const varietyWindow = 12;
+
+/** Most songs by one artist in any 12 in a row: no limit at 0, 6 at 0.25, 3 at 0.5, 2 at 0.75, 1 at 1. */
+export function artistCap(variability: number) {
+  if (variability <= 0) return Infinity;
+  return Math.max(1, Math.round(varietyWindow * 0.25 ** (2 * variability)));
+}
+
+/** Genres are looser, since most directions keep to a few: no limit at 0, 6 at 0.5, 4 at 0.75, 3 at 1. */
+export function genreCap(variability: number) {
+  if (variability <= 0) return Infinity;
+  return Math.max(3, Math.round(varietyWindow * 0.5 ** (2 * variability)));
+}
+
+/** What the direction itself says about variety, from Claude's reading of it and from local phrase matching. */
+export type VarietyFocus = {
+  /** Normalized artist names the session is limited to. */
+  onlyArtists: Set<string>;
+  /** The direction asks for the same artists again and again. */
+  artistRepeats: boolean;
+  /** Normalized genres the direction is about. The genre limit doesn't apply to them. */
+  genres: Set<string>;
+};
+
+export function varietyFocus(prompt: string, pool: Song[], focus?: {onlyArtists: string[]; artistRepeats: boolean; genres: string[]}): VarietyFocus {
+  const local = repeatRules(prompt);
+  const poolArtists = new Set(pool.map(song => normalize(song.attributes.artistName)));
+  const onlyArtists = new Set((focus?.onlyArtists ?? []).map(normalize).filter(Boolean));
+  if (local.onlyArtist && poolArtists.has(local.onlyArtist)) onlyArtists.add(local.onlyArtist);
+  const genres = new Set((focus?.genres ?? []).map(normalize).filter(Boolean));
+  // Offline, a genre counts as the direction's when the direction names it.
+  const text = " " + normalize(prompt) + " ";
+  for (const genre of new Set(pool.flatMap(songGenres))) if (genre.length > 2 && text.includes(" " + genre + " ")) genres.add(genre);
+  return {onlyArtists, artistRepeats:local.artist || !!focus?.artistRepeats, genres};
+}
+
+/**
+ * Keeps the items whose key appears fewer than `cap` times among the recent keys. When none do,
+ * the pool can't meet the limit, so the items heard least recently are kept and `relaxed` is set.
+ */
+export function withinCap<T>(items: T[], key: (item: T) => string | undefined, recent: string[], cap: number) {
+  if (!Number.isFinite(cap)) return {items, relaxed:false};
+  const counts = new Map<string, number>();
+  for (const value of recent) counts.set(value, (counts.get(value) ?? 0) + 1);
+  const count = (item: T) => { const value = key(item); return value === undefined ? 0 : counts.get(value) ?? 0; };
+  const allowed = items.filter(item => count(item) < cap);
+  if (allowed.length || !items.length) return {items:allowed, relaxed:false};
+  const fewest = Math.min(...items.map(count));
+  return {items:items.filter(item => count(item) === fewest), relaxed:true};
+}
+
+/** Explains which sliders the direction is overriding, for the Settings panel. */
+export function varietyOverrides(focus: VarietyFocus, genreNames: (genre: string) => string) {
+  const notes: string[] = [];
+  if (focus.onlyArtists.size) notes.push(`Artist Variability is paused: your direction asks for ${focus.onlyArtists.size === 1 ? "one artist" : "specific artists"}.`);
+  else if (focus.artistRepeats) notes.push("Artist Variability is paused: your direction asks for repeated artists.");
+  if (focus.genres.size) notes.push(`Genre Variability doesn’t limit ${[...focus.genres].slice(0, 3).map(genreNames).join(", ")}: your direction asks for ${focus.genres.size === 1 ? "it" : "them"}.`);
+  return notes;
+}
+
+/**
+ * Says whether this automatic pick should be one of a share of picks (outside the pool, or a
+ * replay). Instead of a coin flip, which comes in streaks, it keeps the share of the last 10
+ * automatic picks as close to the setting as it can: at 0.5 every other pick, at 0.3 three in 10.
+ */
+export function dueShare(target: number, recent: boolean[]) {
+  if (target <= 0) return false;
+  if (target >= 1) return true;
+  const window = recent.slice(-10);
+  return window.filter(Boolean).length + 0.5 < target * (window.length + 1);
+}

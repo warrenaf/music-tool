@@ -1,8 +1,9 @@
 import { embedTexts } from "./embeddings";
+import { energyRanks, fastAnchors, slowAnchors } from "./energy";
 import type { MusicAccess } from "./music";
 import { defaultSettings, type RecommendationSettings } from "./recommendation-settings";
 import type { Song } from "./music";
-import { mixVibes, normalize, repeatRules, songGenres } from "./variety";
+import { artistCap, genreCap, mixVibes, normalize, repeatRules, songGenres, varietyFocus, varietyWindow, withinCap } from "./variety";
 import { recordingKey, searchCatalogSongs, searchStyleSongs, songKey } from "./pool";
 import { usingDownloads } from "./downloads";
 import { cachedPlan, smartPlan, smartReady, smartUpdate } from "./smart";
@@ -17,6 +18,8 @@ export type SmartMemory = {
   rules: SessionRules;
   /** Claude's 0–10 fit ratings, by recording. */
   ratings: Record<string, number>;
+  /** Claude's 0–10 energy estimates (slow and calm to fast and intense), by recording. */
+  energy?: Record<string, number>;
   /** The listener's explicit feedback when Claude last saw it (see tasteMark). */
   mark: string;
   /** Rule searches already run, so the backlog moves on. */
@@ -124,7 +127,7 @@ export async function catalogPool(direction: string, access: MusicAccess | null,
   return [...new Map([...songs, ...playlists.flat()].map(song => [songKey(song), song])).values()];
 }
 
-export async function picks(songs: Song[], seen: Set<string>, prompt: string, history: Feedback[], signal: AbortSignal, settings = defaultSettings, starred: ReadonlySet<string> = new Set(), referencePool = songs, oneOff = false, memory?: Pick<SmartMemory, "rules" | "ratings">, limit = 3) {
+export async function picks(songs: Song[], seen: Set<string>, prompt: string, history: Feedback[], signal: AbortSignal, settings = defaultSettings, starred: ReadonlySet<string> = new Set(), referencePool = songs, oneOff = false, memory?: Pick<SmartMemory, "rules" | "ratings" | "energy">, limit = 3) {
   const {energy, artistVariability, genreVariability} = settings;
   const recent = history.slice(-16);
   const anchors = [...new Map([...referencePool, ...history.map(item => item.song)].map(song =>
@@ -176,9 +179,26 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
       genreRepeat:genre ? repeatPressure(genreHistory.get(genre)) : 0};
   });
   if (!candidates.length) return [];
-  const requestedArtist = rules.onlyArtist && referencePool.some(song => normalize(song.attributes.artistName) === rules.onlyArtist);
-  const allowArtistRepeat = rules.artist || requestedArtist || oneOff;
-  if (requestedArtist) candidates = candidates.filter(item => item.artist === rules.onlyArtist);
+  // Limits come before scoring: first what the direction says, then the variety settings. Scores
+  // (similarity, ratings, Claude's rules) only rank songs inside the limits, so they can't override them.
+  const focus = varietyFocus(prompt, referencePool, sessionRules?.focus);
+  // Only-artist directions apply when the session has songs by those artists at all.
+  const requestedArtist = referencePool.some(song => focus.onlyArtists.has(normalize(song.attributes.artistName)));
+  if (requestedArtist) candidates = candidates.filter(item => focus.onlyArtists.has(item.artist));
+  const allowArtistRepeat = requestedArtist || focus.artistRepeats || oneOff;
+  const recentPlays = history.slice(-(varietyWindow - 1));
+  let relaxed = false;
+  if (!allowArtistRepeat) {
+    const limited = withinCap(candidates, item => item.artist, recentPlays.map(item => normalize(item.song.attributes.artistName)),
+      artistCap(artistVariability));
+    candidates = limited.items;
+    relaxed = limited.relaxed;
+  }
+  if (!oneOff) {
+    // Genres the direction asks for aren't limited.
+    candidates = withinCap(candidates, item => item.genre && !focus.genres.has(item.genre) ? item.genre : undefined,
+      recentPlays.map(item => songGenres(item.song)[0]).filter((genre): genre is string => !!genre && !focus.genres.has(genre)), genreCap(genreVariability)).items;
+  }
   if (!candidates.length) return [];
   const artistVariation = allowArtistRepeat ? 0 : artistVariability;
   const genreVariation = oneOff ? 0 : genreVariability;
@@ -208,16 +228,12 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
 
   const instructions = [positive.trim() || "music", ...(avoid.length ? [avoid.join(" ").trim() || "music"] : [])];
   const notes = recent.flatMap((item, index) => item.note ? [{text:item.note, item, index}] : []).slice(-6);
-  const tempoAnchors = [
-    "slow tempo, downtempo, slow ballad, ambient, adagio, relaxed slow beat",
-    "fast tempo, uptempo dance, fast punk, drum and bass, presto, rapid driving beat",
-  ];
   const directionTexts = [...instructions, ...vibes.map(vibe => vibe.text)];
   // The rules' descriptions of songs that fit and don't fit are embedded like the direction.
   const fits = sessionRules?.fits ?? [], misfits = sessionRules?.misfits ?? [];
   const planTexts = [...fits, ...misfits];
   const contextTexts = [...directionTexts, ...recent.map(item => describe(item.song)), ...notes.map(note => note.text),
-    ...anchors.map(describe), ...planTexts, ...tempoAnchors];
+    ...anchors.map(describe), ...planTexts];
   const budget = 80 - contextTexts.length;
   const shortlist = new Set<typeof candidates[number]>();
   const artistLimit = new Map<string, number>();
@@ -234,25 +250,35 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
       added++;
     }
   }
-  const artistCap = Math.round(3 + (1 - artistVariation) * 5);
+  const shortlistCap = Math.round(3 + (1 - artistVariation) * 5);
   const perVibe = Math.floor(budget / (vibes.length + 2));
   vibes.forEach((_, index) => take([...candidates].filter(item => item.affinities[index] > 0)
-    .sort((a,b) => b.affinities[index] - a.affinities[index] || lexicalScore(b) - lexicalScore(a)), perVibe, artistCap));
-  take([...candidates].sort((a,b) => lexicalScore(b) - lexicalScore(a)), Math.floor(budget / 2), artistCap);
-  take([...candidates].sort((a,b) => b.sample - a.sample), budget, artistCap + 1);
+    .sort((a,b) => b.affinities[index] - a.affinities[index] || lexicalScore(b) - lexicalScore(a)), perVibe, shortlistCap));
+  take([...candidates].sort((a,b) => lexicalScore(b) - lexicalScore(a)), Math.floor(budget / 2), shortlistCap);
+  take([...candidates].sort((a,b) => b.sample - a.sample), budget, shortlistCap + 1);
   if (shortlist.size < Math.min(budget, 12)) take(candidates, 12, Infinity);
 
   const shortlistItems = [...shortlist];
   const texts = [...contextTexts, ...shortlistItems.map(item => describe(item.song))];
-  const vectors = await embedTexts(texts, signal);
+  // The energy descriptions are a separate request so they don't use the shortlist's room.
+  const [vectors, energyVectors] = await Promise.all([embedTexts(texts, signal), embedTexts([...slowAnchors, ...fastAnchors], signal)]);
   const historyOffset = instructions.length + vibes.length;
   const noteOffset = historyOffset + recent.length;
   const starOffset = noteOffset + notes.length;
   const planOffset = starOffset + anchors.length;
-  const [slow, fast] = vectors.slice(contextTexts.length - tempoAnchors.length, contextTexts.length);
-  // The target is uniform across the full tempo range at the midpoint and fixed at either end.
+  const slowVectors = energyVectors.slice(0, slowAnchors.length), fastVectors = energyVectors.slice(slowAnchors.length);
+  const closeness = (vector: number[], group: number[][]) => group.reduce((sum, anchor) => sum + similarity(vector, anchor), 0) / group.length;
+  const energies = energyRanks(shortlistItems.map((item, i) => {
+    const vector = vectors[contextTexts.length + i];
+    const known = memory?.energy?.[recordingKey(item.song)];
+    return {text:closeness(vector, fastVectors) - closeness(vector, slowVectors), genres:item.song.attributes.genreNames ?? [],
+      known:known === undefined ? undefined : known / 10};
+  }));
+  // The target is uniform across the full range at the midpoint and fixed at either end. The
+  // further the setting is from the midpoint, the more energy counts against other evidence.
   const tempoRadius = Math.min(energy, 1 - energy);
   const tempoTarget = energy + (2 * Math.random() - 1) * tempoRadius;
+  const tempoWeight = oneOff ? 0.4 : 0.6 + 3.6 * Math.abs(energy - 0.5);
   const strictTempo = !oneOff && (energy === 0 || energy === 1);
   const vibeOrder = vibes.map(vibe => history.findLastIndex(item => item.vibe === vibe.label));
   const ranked = shortlistItems.map((candidate, i) => {
@@ -284,10 +310,9 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
     if (anchors.length) {
       score += 1.35 * Math.max(...anchors.map((_, index) => similarity(vector, vectors[starOffset + index])));
     }
-    const tempo = Math.max(0, Math.min(1, 0.5 + 1.75 * (similarity(vector, fast) - similarity(vector, slow))));
-    const tempoDistance = Math.abs(tempo - tempoTarget);
-    score += (oneOff ? 0.4 : 2.4) * (1 - tempoDistance) ** 2;
-    return {song, vibe, score, tempoBand:Math.floor(tempoDistance * 10), lastVibeIndex:vibeOrder[vibeIndex] ?? -1};
+    const tempoDistance = Math.abs(energies[i] - tempoTarget);
+    score += tempoWeight * (1 - tempoDistance) ** 2;
+    return {song, vibe, score, tempoBand:Math.floor(tempoDistance * 10), lastVibeIndex:vibeOrder[vibeIndex] ?? -1, relaxed};
   });
   const rotateVibes = !oneOff && (rules.genre || genreVariability >= 0.5);
   return ranked.sort((a,b) => (strictTempo ? a.tempoBand - b.tempoBand : 0)
@@ -317,6 +342,22 @@ export async function surprise(pool: Song[], seen: Set<string>, prompt: string, 
   return pick;
 }
 
+
+/** For each automatic song in the history (not queued by the listener), whether it was a replay and whether it came from outside the pool. */
+export function pickHistory(history: Feedback[], pool: Song[]) {
+  const inside = new Set(pool.map(recordingKey));
+  const heard = new Set<string>();
+  return history.flatMap(item => {
+    const key = recordingKey(item.song);
+    const replay = heard.has(key);
+    heard.add(key);
+    return item.queued ? [] : [{replay, outside:!inside.has(key)}];
+  });
+}
+
+/** Songs replayed this recently aren't replayed again, unless only a few starred songs are left at Replay 1. */
+const replayGap = 8;
+
 export function replayTrack(history: Feedback[], pool: Song[], settings: RecommendationSettings, starred: ReadonlySet<string>) {
   const inside = new Set(pool.map(recordingKey));
   const latest = new Map(history.map((item, index) => [recordingKey(item.song), {item, index}]));
@@ -326,10 +367,19 @@ export function replayTrack(history: Feedback[], pool: Song[], settings: Recomme
     if (settings.replay === 1 ? !favorite : !favorite && (item.rating ?? 0) < 6) return [];
     const age = history.length - 1 - index;
     const rating = item.rating ?? 5;
-    return [{item, age, weight:(favorite ? 12 : 1) * rating * Math.min(1, (age + 1) / 5)}];
+    return [{item, age, weight:(favorite ? 12 : 1) * rating * Math.min(1, age / 10)}];
   });
-  const older = eligible.filter(candidate => candidate.age > 0);
-  const candidates = older.length || settings.replay < 1 ? older : eligible;
+  let candidates = eligible.filter(candidate => candidate.age >= replayGap);
+  // At Replay 1 only starred songs play, so with few of them the longest-unheard ones repeat sooner.
+  if (!candidates.length && settings.replay === 1) {
+    const oldest = Math.max(0, ...eligible.map(candidate => candidate.age).filter(age => age > 0));
+    candidates = eligible.filter(candidate => candidate.age === oldest && oldest > 0);
+  }
+  // Replays keep to the artist limit too. Below Replay 1, a replay that would break it waits.
+  const limited = withinCap(candidates, candidate => normalize(candidate.item.song.attributes.artistName),
+    history.slice(-(varietyWindow - 1)).map(item => normalize(item.song.attributes.artistName)), artistCap(settings.artistVariability));
+  if (limited.relaxed && settings.replay < 1) return undefined;
+  candidates = limited.items;
   let draw = Math.random() * candidates.reduce((total, candidate) => total + candidate.weight, 0);
   return candidates.find(candidate => (draw -= candidate.weight) < 0)?.item;
 }
@@ -413,7 +463,8 @@ export async function smartStep({prompt, pool, seen, history, starred, settings,
   if (!unrated.length && !changed) return {memory:{...current, used}, pool, called:false};
   const result = await smartUpdate(prompt, current.rules, historyLines(history, starred), unrated, signal);
   if (!result) return {memory:{...current, used}, pool, called:false};
-  const ratings = {...current.ratings};
+  const ratings = {...current.ratings}, energy = {...current.energy};
   result.scores.forEach((score, i) => { if (score !== null) ratings[recordingKey(unrated[i])] = score; });
-  return {memory:{direction:prompt, rules:result.rules, ratings, mark, used}, pool, called:true};
+  result.energies.forEach((value, i) => { if (value !== null) energy[recordingKey(unrated[i])] = value; });
+  return {memory:{direction:prompt, rules:result.rules, ratings, energy, mark, used}, pool, called:true};
 }
