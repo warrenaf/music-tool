@@ -54,7 +54,7 @@ try {
   const claims = decode(payload);
   assert.deepEqual(claims.origin, [base]);
   assert.equal(claims.iss, "TESTTEAM00");
-  assert.equal(claims.exp - claims.iat, 3600);
+  assert.equal(claims.exp - claims.iat, 30 * 86400);
   assert.ok(verify("sha256", Buffer.from(header + "." + payload), { key: publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(sig, "base64url")));
 
   browser = await chromium.launch({ channel: process.platform === "darwin" ? "chrome" : "msedge" });
@@ -88,7 +88,7 @@ try {
     const url = new URL(route.request().url());
     if (url.origin === base) return route.continue();
     if (url.hostname === "js-cdn.music.apple.com") return route.fulfill({ contentType: "application/javascript", body:
-      "let attempts = 0; window.MusicKit = { PlaybackStates: {completed:10, ended:5, playing:2, paused:3}, configure: async ({app}) => (window.musicKitApp = app.name, { authorize: async () => { if (++attempts === 1) throw Error(); return 'test-user' }, unauthorize: async () => { window.musicKitDisconnects = (window.musicKitDisconnects ?? 0) + 1; }, addEventListener: (name, cb) => { window.playerEvent = cb }, removeEventListener: () => {}, setQueue: async options => { window.queuedSong = options.song; window.playhead = 0 }, get currentPlaybackTime() { return window.playhead ?? 0 }, get currentPlaybackDuration() { return 180 }, seekToTime: async seconds => { window.playhead = seconds }, play: async () => { window.playingSong = true }, pause: async () => { window.playingSong = false } }) }; document.dispatchEvent(new Event('musickitloaded'));" });
+      "let attempts = 0; window.MusicKit = { PlaybackStates: {completed:10, ended:5, playing:2, paused:3}, configure: async ({app}) => (window.musicKitApp = app.name, { get isAuthorized() { return !!sessionStorage.getItem('test-user') }, get musicUserToken() { return sessionStorage.getItem('test-user') ?? undefined }, authorize: async () => { if (++attempts === 1) throw Error(); sessionStorage.setItem('test-user', 'test-user'); return 'test-user' }, unauthorize: async () => { sessionStorage.removeItem('test-user'); window.musicKitDisconnects = (window.musicKitDisconnects ?? 0) + 1; }, addEventListener: (name, cb) => { window.playerEvent = cb }, removeEventListener: () => {}, setQueue: async options => { window.queuedSong = options.song; window.playhead = 0 }, get currentPlaybackTime() { return window.playhead ?? 0 }, get currentPlaybackDuration() { return 180 }, seekToTime: async seconds => { window.playhead = seconds }, play: async () => { window.playingSong = true }, pause: async () => { window.playingSong = false } }) }; document.dispatchEvent(new Event('musickitloaded'));" });
     if (url.hostname === "test.mzstatic.com") return route.fulfill({
       contentType: "image/gif", body: Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64")
     });
@@ -522,10 +522,10 @@ try {
   // The earlier session was saved too, under its direction; renaming didn't make a copy.
   assert.deepEqual((await storedSessions()).map(item => item.title).sort(), ["Late night mix", "Mellow pop"]);
   await page.setViewportSize({width:390,height:844});
+  // Reloading keeps the Apple Music sign-in: no Connect step.
   await page.reload();
-  await button("Connect music").click();
-  await page.getByText(/Sign-in did not finish/).waitFor();
-  await button("Connect music").click();
+  await menu.waitFor();
+  assert.equal(await button("Connect music").count(), 0);
   await page.setViewportSize({width:1366,height:768});
   await button("Load Session").click();
   const savedGrid = page.getByRole("list", {name:"Saved sessions"});

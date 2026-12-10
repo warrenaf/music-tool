@@ -5,6 +5,8 @@ import type { DownloadedLibrary } from "./downloads";
 type WebKitPlayer = {
   readonly currentPlaybackTime: number;
   readonly currentPlaybackDuration: number;
+  readonly isAuthorized: boolean;
+  readonly musicUserToken?: string;
   authorize(): Promise<string>;
   unauthorize(): Promise<void>;
   setQueue(options: { song: string }): Promise<unknown>;
@@ -30,6 +32,11 @@ export interface MusicPlayer {
   readonly currentPlaybackTime: number;
   readonly currentPlaybackDuration: number;
   authorize(): Promise<MusicAccess>;
+  /**
+   * Reconnects without asking when the listener is still signed in to Apple Music from an earlier
+   * visit; otherwise resolves to undefined and the listener connects as usual.
+   */
+  restore?(): Promise<MusicAccess | undefined>;
   unauthorize(): Promise<void>;
   /** title and artist let native players fall back to a downloaded copy when offline. key identifies the song in snapshots. */
   setQueue(options: QueueItem): Promise<unknown>;
@@ -56,6 +63,18 @@ async function developerToken() {
   return data.token as string;
 }
 
+function access(user: string): MusicAccess {
+  return async (url, init) => {
+    if (url.origin !== "https://api.music.apple.com") throw Error("Unexpected Apple URL.");
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", "Bearer " + await developerToken());
+    headers.set("Music-User-Token", user);
+    const timeout = AbortSignal.timeout(30000);
+    return fetch(url, {...init, headers, redirect:"error", cache:"no-store",
+      signal:init.signal ? AbortSignal.any([init.signal, timeout]) : timeout});
+  };
+}
+
 let configuration: Promise<MusicPlayer> | undefined;
 export function prepare() {
   configuration ??= (async () => {
@@ -74,16 +93,10 @@ export function prepare() {
       async authorize() {
         const user = await kit.authorize();
         if (!user) throw Error("Apple Music authorization was cancelled.");
-        return async (url, init) => {
-          if (url.origin !== "https://api.music.apple.com") throw Error("Unexpected Apple URL.");
-          const headers = new Headers(init.headers);
-          headers.set("Authorization", "Bearer " + await developerToken());
-          headers.set("Music-User-Token", user);
-          const timeout = AbortSignal.timeout(30000);
-          return fetch(url, {...init, headers, redirect:"error", cache:"no-store",
-            signal:init.signal ? AbortSignal.any([init.signal, timeout]) : timeout});
-        };
+        return access(user);
       },
+      // MusicKit keeps the listener's sign-in between visits, so no sign-in window is needed.
+      restore: async () => kit.isAuthorized && kit.musicUserToken ? access(kit.musicUserToken) : undefined,
       subscribe(handler) {
         const states = sdk.PlaybackStates;
         const changed = ({state}: {state:number}) => handler(

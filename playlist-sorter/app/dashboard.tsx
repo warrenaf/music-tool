@@ -37,6 +37,7 @@ export default function Dashboard({nativePlayer, privacyHref}: {nativePlayer?: M
           kit.current = instance;
           setDownloadedLibrary(instance.downloadedLibrary?.bind(instance));
           setReady(true); setSetupError(false); setNotice("");
+          await restore(instance, () => active);
         }
       } catch (error) {
         if (active) {
@@ -57,6 +58,22 @@ export default function Dashboard({nativePlayer, privacyHref}: {nativePlayer?: M
     }
     return () => { active = false; script?.remove(); document.removeEventListener("musickitloaded", setup); };
   }, [nativePlayer]);
+
+  // A listener who connected on an earlier visit, and hasn't disconnected, goes straight to the menu.
+  async function restore(instance: MusicPlayer, active: () => boolean) {
+    if (!instance.restore || connecting.current) return;
+    connecting.current = true;
+    setBusy(true);
+    try {
+      const sessionAccess = await instance.restore();
+      if (sessionAccess && active()) setAccess(() => sessionAccess);
+    } catch {
+      // Not signed in any more: the listener connects as usual.
+    } finally {
+      connecting.current = false;
+      if (active()) setBusy(false);
+    }
+  }
 
   async function connect() {
     if (!kit.current || connecting.current) return;

@@ -77,6 +77,10 @@ try {
   await page.addStyleTag({content:":root {--safe-top:54px; --safe-bottom:34px}"});
   const button = name => page.getByRole("button", {name, exact:true});
   await button("Connect music").click();
+  await button("New Session").waitFor();
+  // Reopening the app reconnects without asking.
+  await page.reload();
+  await page.addStyleTag({content:":root {--safe-top:54px; --safe-bottom:34px}"});
   await button("New Session").click();
   const setup = page.locator(".flow-page-wide");
   assert.deepEqual(await setup.evaluate(element => {
@@ -137,9 +141,12 @@ try {
   await button("Exit").click();
   await button("Change Music Connection").click();
   await button("Disconnect music").click();
+  await button("Connect music").waitFor();
+  assert.ok(await page.evaluate(() => window.commands.some(([name]) => name === "disconnect")));
+  // After disconnecting, reopening the app waits for the listener to connect.
+  await page.reload();
   await button("Connect music").click();
   await button("New Session").waitFor();
-  assert.ok(await page.evaluate(() => window.commands.some(([name]) => name === "disconnect")));
 
   // Offline: prompt-only sessions choose from downloaded music and never call Apple's web service.
   await page.evaluate(() => { window.testOffline = true; dispatchEvent(new Event("offline")); window.commands.length = 0; });

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { MusicPlayer, PlaybackState } from "../lib/music";
+import type { MusicAccess, MusicPlayer, PlaybackState } from "../lib/music";
 import type { DownloadedLibrary } from "../lib/downloads";
 
 async function call<T>(name: string, args?: Record<string, unknown>) {
@@ -14,6 +14,18 @@ async function call<T>(name: string, args?: Record<string, unknown>) {
   }
 }
 
+function access(): MusicAccess {
+  return async (url, init) => {
+    init.signal?.throwIfAborted();
+    const result = await call<{status:number; body:string}>("request", {url:url.href, method:init.method ?? "GET", body:init.body ?? null});
+    init.signal?.throwIfAborted();
+    return new Response(result.body || null, {status:result.status});
+  };
+}
+
+// Set while the listener is connected, so the app reconnects by itself the next time it opens.
+const connectedKey = "distillate:apple-music-connected";
+
 export function iosPlayer(): MusicPlayer {
   let time = 0;
   let duration = 0;
@@ -23,14 +35,19 @@ export function iosPlayer(): MusicPlayer {
     get currentPlaybackDuration() { return duration; },
     async authorize() {
       await call("authorize");
-      return async (url, init) => {
-        init.signal?.throwIfAborted();
-        const result = await call<{status:number; body:string}>("request", {url:url.href, method:init.method ?? "GET", body:init.body ?? null});
-        init.signal?.throwIfAborted();
-        return new Response(result.body || null, {status:result.status});
-      };
+      localStorage.setItem(connectedKey, "1");
+      return access();
     },
-    unauthorize: () => call<void>("disconnect"),
+    // Once Apple Music access is granted, asking again returns at once without showing anything.
+    async restore() {
+      if (!localStorage.getItem(connectedKey)) return undefined;
+      try { return await this.authorize(); }
+      catch { return undefined; }
+    },
+    unauthorize: async () => {
+      localStorage.removeItem(connectedKey);
+      await call<void>("disconnect");
+    },
     downloadedLibrary: () => call<DownloadedLibrary>("downloads"),
     async setQueue({song, library = false, title, artist, key}) {
       revision++;
