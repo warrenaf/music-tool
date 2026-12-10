@@ -5,6 +5,7 @@ import { defaultSettings, type RecommendationSettings } from "./recommendation-s
 import type { Song } from "./music";
 import { artistCap, genreCap, mixVibes, normalize, repeatRules, songGenres, varietyFocus, varietyWindow, withinCap } from "./variety";
 import { recordingKey, searchCatalogSongs, searchStyleSongs, songKey } from "./pool";
+import { versionGate } from "./versions";
 import { usingDownloads } from "./downloads";
 import { cachedPlan, smartPlan, smartReady, smartUpdate } from "./smart";
 import { indexRules, ruleScore, type SessionRules, type SmartPlan } from "./smart-rules";
@@ -26,7 +27,8 @@ export type SmartMemory = {
   used: string[];
 };
 /** The song chosen to play next, shown to the listener before it plays. */
-export type UpNext = {song: Song; vibe?: string; request?: string; basis: string};
+/** position: where it plays among the listener's added songs, once the listener has moved songs around (see lib/queue). */
+export type UpNext = {song: Song; vibe?: string; request?: string; basis: string; position?: number};
 
 /**
  * The listener's explicit feedback: ratings, notes, skips and stars. Songs played to the end
@@ -179,6 +181,12 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
       genreRepeat:genre ? repeatPressure(genreHistory.get(genre)) : 0};
   });
   if (!candidates.length) return [];
+  // Other versions of songs already played (remixes, live takes, TV sizes, covers) come back only
+  // now and then; see lib/versions. A song asked for by name is exempt, and when nothing else is
+  // left the limit gives way.
+  const versionBlocked = versionGate(history.map(item => item.song));
+  const freshSongs = candidates.filter(item => item.exact || !versionBlocked(item.song));
+  if (freshSongs.length) candidates = freshSongs;
   // Limits come before scoring: first what the direction says, then the variety settings. Scores
   // (similarity, ratings, Claude's rules) only rank songs inside the limits, so they can't override them.
   const focus = varietyFocus(prompt, referencePool, sessionRules?.focus);

@@ -489,6 +489,28 @@ try {
   assert.deepEqual((await queuedNames()).slice(0, 2), ["Song 77", "Song 8"]);
   assert.equal(await queueDialog.getByRole("list", {name:"Up next"}).locator("li").first().locator(".queue-cover").count(), 1);
   await queueDialog.getByText("Plays next · Added by you").waitFor();
+  // Hold a song, then drag it up the list; the arrow keys on its handle move it too.
+  const upNextList = queueDialog.getByRole("list", {name:"Up next"});
+  const rowBox = name => upNextList.locator("li", {has:page.getByText(name, {exact:true})}).boundingBox();
+  const [from, to] = [await rowBox("Song 8"), await rowBox("Song 77")];
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2 - 4);
+  await page.waitForTimeout(450);
+  await page.mouse.move(to.x + to.width / 2, to.y + 4, {steps:5});
+  await page.mouse.up();
+  assert.deepEqual((await queuedNames()).slice(0, 2), ["Song 8", "Song 77"]);
+  const grip = queueDialog.getByRole("button", {name:"Move Song 8", exact:true});
+  await grip.focus();
+  await grip.press("ArrowDown");
+  assert.deepEqual((await queuedNames()).slice(0, 2), ["Song 77", "Song 8"]);
+  assert.ok(await grip.evaluate(element => element === document.activeElement), "focus stays on the moved song");
+  // A quick swipe isn't a hold, so it doesn't move anything.
+  await page.mouse.move(from.x + from.width / 2, to.y + to.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height + 10, {steps:5});
+  await page.mouse.up();
+  assert.deepEqual((await queuedNames()).slice(0, 2), ["Song 77", "Song 8"]);
   await queueDialog.getByRole("button", {name:"Remove Song 77 from queue"}).click();
   assert.equal((await queuedNames())[0], "Song 8");
   await queueDialog.getByRole("button", {name:"Done"}).click();
@@ -790,6 +812,9 @@ try {
     smartCalls.push(body.kind);
     if (smartUsedUp) return route.fulfill({status:429, headers:{"retry-after":"3600"}, json:{code:"allowance", remaining:0, limit:10}});
     if (body.kind === "plan") return route.fulfill({json:{remaining:4, limit:10, plan:{rules:smartRules, playlists:[]}}});
+    if (body.kind === "search") return route.fulfill({json:{remaining:2, limit:10, songs:[
+      {title:"Hikaru Nara", artist:"Goose house", why:"Opening of Your Lie in April"},
+      {title:"A Song Apple Doesn't Have", artist:"Nobody", why:"Never found"}]}});
     updates.push(body);
     return route.fulfill({json:{remaining:3, limit:10, rules:smartRules,
       scores:body.songs.map(item => item.artist === "Goose house" ? 9 : item.artist === "ZONE" ? 7 : 1)}});
@@ -866,6 +891,25 @@ try {
   await page.getByRole("list", {name:"Saved sessions"}).getByRole("button", {name:/^Slice of life/}).click();
   await openQueue();
   await chosenEntry.getByText(savedNext).waitFor();
+
+  // Smart search: Claude suggests songs for a description, and those found on Apple Music are
+  // offered with the reason they fit. Repeating a search is free.
+  const searchResults = queueView.getByRole("list", {name:"Song search results"});
+  await queueView.getByRole("group", {name:"Search type"}).getByRole("button", {name:"Smart search"}).click();
+  await queueView.getByText(/Each new search uses 1 smart pick/).waitFor();
+  const describe = queueView.getByRole("searchbox", {name:"Describe a song"});
+  await describe.fill("the opening of your lie in april");
+  await queueView.getByRole("button", {name:"Smart search", exact:true}).last().click();
+  await searchResults.getByText("Opening of Your Lie in April").waitFor();
+  assert.deepEqual(await searchResults.locator("li").evaluateAll(items => items.map(item => item.querySelector("button").firstChild.textContent)),
+    ["Hikaru Nara"], "suggestions Apple Music doesn't have are left out");
+  assert.equal(smartCalls.filter(kind => kind === "search").length, 1);
+  await describe.fill("The opening of  your lie in April");
+  await queueView.getByRole("button", {name:"Smart search", exact:true}).last().click();
+  await searchResults.getByText("Opening of Your Lie in April").waitFor();
+  assert.equal(smartCalls.filter(kind => kind === "search").length, 1, "a repeated search makes no call");
+  await queueView.getByRole("group", {name:"Search type"}).getByRole("button", {name:"Search", exact:true}).click();
+  await queueView.getByRole("searchbox", {name:"Song search"}).waitFor();
   await closeQueue();
 
   // When the allowance runs out, the session carries on locally with the rules it has.
@@ -875,6 +919,14 @@ try {
   await page.waitForFunction(title => document.querySelector(".track-copy h3")?.textContent === title, savedNext);
   await playFor(20);
   await page.getByText("Today’s smart picks are used up. Recommendations run on your device until tomorrow.").waitFor();
+  // Smart search then falls back to regular search and says why.
+  await openQueue();
+  await queueView.getByRole("group", {name:"Search type"}).getByRole("button", {name:"Smart search"}).click();
+  await queueView.getByRole("searchbox", {name:"Describe a song"}).fill("the ending of a different show");
+  await queueView.getByRole("button", {name:"Smart search", exact:true}).last().click();
+  await queueView.getByText("Today’s smart picks are used up, so these are regular search results.").waitFor();
+  assert.equal(smartCalls.filter(kind => kind === "search").length, 1);
+  await closeQueue();
   await waitForPick();
   assert.match(await upNextTitle(), animeTitles, "the local engine follows the rules");
   await button("Settings").click();

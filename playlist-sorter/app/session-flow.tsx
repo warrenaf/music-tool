@@ -58,7 +58,7 @@ export const guideTopics: Topic[] = [
   {title:"Recommendation models", summary:"The on-device engine and Smart recommendations.", steps:[
     {title:"The on-device engine", text:"Distillate always has an engine running on your device. It works offline and has no limits. It matches your direction against song titles, artists, albums, genres and years, and learns from your ratings and skips."},
     {title:"Smart recommendations", text:"Smart recommendations use Claude to understand descriptive directions and judge which songs fit. Claude also writes rules for the session, and the on-device engine keeps following them, even offline. Turn it on or off in Configuration → Settings. It’s on by default."},
-    {title:"Daily smart picks", text:"Everyone gets a number of free smart picks each day, and Settings shows how many are left. A session uses at most one per song. Ratings, notes and setting changes never use one. When they run out, picks continue on your device until the next day."},
+    {title:"Daily smart picks", text:"Everyone gets a number of free smart picks each day, and Settings shows how many are left. A session uses at most one per song. Ratings, notes and setting changes never use one, and each new Smart search in Queue uses one. When they run out, picks continue on your device and Smart search becomes regular search until the next day."},
   ]},
   {title:"Session configuration", summary:"Choose where songs come from.", steps:[
     {title:"My pool", text:"In Configuration → Direction, My pool plays from sources you choose. Choose Select music sources to search your library or the Apple Music catalog for playlists, artists, albums and songs."},
@@ -80,6 +80,8 @@ export const guideTopics: Topic[] = [
   {title:"Queue and requests", summary:"See what’s next, add songs and make requests.", steps:[
     {title:"Up next", text:"Choose Queue in Player to see what plays next. The automatic pick is chosen after 15 seconds of the current song, so it’s ready in time. A dot on Queue means it was chosen before your latest changes."},
     {title:"Add your own songs", text:"Search in Queue to add songs. Each song you add goes to the top of the queue and plays next. Choose Remove to take one out."},
+    {title:"Smart search", text:"In Queue, switch to Smart search and describe a song, such as “the intro to Tokyo Ghoul season 2” or “the song from the pool scene in Stranger Things”. Claude lists the songs that fit best, with why, and you choose which to add. Each new search uses one smart pick; repeating one is free."},
+    {title:"Change the order", text:"Hold any song in Up next for a moment, then drag it up or down. Songs play in the order shown, including your request and the song chosen for you. With a keyboard, use the arrow keys on a song’s handle."},
     {title:"Request a song", text:"Choose Request and describe what you want next, such as “something with piano”. Distillate finds it right away and plays it next."},
     {title:"Refresh", text:"Refresh in Queue picks a different automatic song, or another match for your request. It also applies your latest ratings and settings."},
   ]},

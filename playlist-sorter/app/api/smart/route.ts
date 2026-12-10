@@ -1,13 +1,14 @@
 import { allowedOrigin, backendHeaders, preflight } from "../../../lib/backend-access";
 import { clientAddress } from "../../../lib/rate-limit";
-import { dailyLimit, parseDirection, parseUpdateRequest, planDirection, refundAllowance, remainingAllowance,
-  resetSeconds, smartConfigured, takeAllowance, updateSession } from "../../../lib/smart-service";
+import { dailyLimit, parseDirection, parseQuery, parseUpdateRequest, planDirection, refundAllowance, remainingAllowance,
+  resetSeconds, searchSongs, smartConfigured, takeAllowance, updateSession } from "../../../lib/smart-service";
 
 export const OPTIONS = preflight;
 export const runtime = "nodejs";
 
-// Smart mode: {kind:"status"}, {kind:"plan", direction} or {kind:"update", direction, rules, history, songs}.
-// Plan and update each use one unit of the address's daily allowance. Failed calls are refunded.
+// Smart mode: {kind:"status"}, {kind:"plan", direction}, {kind:"update", direction, rules, history, songs}
+// or {kind:"search", query}. Plan, update and search each use one unit of the address's daily
+// allowance. Failed calls are refunded.
 export async function POST(request: Request) {
   const headers = backendHeaders(request);
   const reply = (body: object, status = 200, extra: Record<string, string> = {}) =>
@@ -23,7 +24,9 @@ export async function POST(request: Request) {
 
   const direction = parseDirection(body);
   const update = body.kind === "update" ? parseUpdateRequest(body) : null;
-  if (!direction || (body.kind !== "plan" && !update)) return reply({error: "Invalid request.", code: "invalid"}, 400);
+  const query = body.kind === "search" ? parseQuery(body) : "";
+  const valid = body.kind === "search" ? !!query : !!direction && (body.kind === "plan" || !!update);
+  if (!valid) return reply({error: "Invalid request.", code: "invalid"}, 400);
   const remaining = takeAllowance(address);
   if (remaining < 0) {
     return reply({error: "Today’s smart picks are used up.", code: "allowance", remaining: 0, limit: dailyLimit()}, 429,
@@ -31,7 +34,8 @@ export async function POST(request: Request) {
   }
   try {
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(25_000)]);
-    const result = update ? await updateSession(update, signal) : {plan: await planDirection(direction, signal)};
+    const result = query ? {songs: await searchSongs(query, signal)} : update ? await updateSession(update, signal)
+      : {plan: await planDirection(direction, signal)};
     return reply({...result, remaining, limit: dailyLimit()});
   } catch (error) {
     refundAllowance(address);

@@ -45,7 +45,9 @@ export function smartReady() {
   return status.state === "ready";
 }
 
-type Reply = {plan?: SmartPlan; rules?: SessionRules; scores?: (number | null)[]; energies?: (number | null)[]; remaining?: number; limit?: number; code?: string; available?: boolean};
+/** A song Claude suggests for a Smart search. */
+export type Suggestion = {title: string; artist: string; why: string};
+type Reply = {songs?: Suggestion[]; plan?: SmartPlan; rules?: SessionRules; scores?: (number | null)[]; energies?: (number | null)[]; remaining?: number; limit?: number; code?: string; available?: boolean};
 async function call(body: object, signal: AbortSignal, timeout: number): Promise<Reply | undefined> {
   try {
     const response = await backendFetch("/api/smart", {
@@ -115,6 +117,28 @@ export async function smartPlan(direction: string, signal: AbortSignal): Promise
     signal.addEventListener("abort", () => reject(signal.reason), {once: true});
   })]);
   return plan;
+}
+
+// ---- Smart search ----------------------------------------------------------------------------
+// The listener describes a song and chooses from Claude's suggestions. Each new description uses
+// one smart pick; repeating one is free, since answers are kept for the rest of the visit. The
+// Smart recommendations toggle doesn't apply: searching is something the listener asks for.
+const searches = new Map<string, Suggestion[]>();
+export type SearchOutcome = {songs: Suggestion[]} | {failed: "used-up" | "unavailable" | "offline" | "failed"};
+export async function smartSearch(query: string, signal: AbortSignal): Promise<SearchOutcome> {
+  const key = directionKey(query);
+  const saved = searches.get(key);
+  if (saved) return {songs: saved};
+  if (isOffline()) return {failed: "offline"};
+  if (!backendAvailable()) return {failed: "unavailable"};
+  if (status.state === "used-up" && Date.now() >= usedUpUntil) update({state: "ready"});
+  if (status.state !== "ready") return {failed: status.state};
+  const reply = await call({kind: "search", query}, signal, 20000);
+  if (!reply || !Array.isArray(reply.songs)) return {failed: smartStatus().state === "ready" ? "failed" : smartStatus().state as "used-up" | "unavailable"};
+  const songs = reply.songs.filter(song => song && typeof song.title === "string" && typeof song.artist === "string")
+    .map(song => ({title: song.title, artist: song.artist, why: typeof song.why === "string" ? song.why : ""})).slice(0, 8);
+  searches.set(key, songs);
+  return {songs};
 }
 
 // ---- Updates --------------------------------------------------------------------------------

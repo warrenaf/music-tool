@@ -1,6 +1,7 @@
-// Server only. Smart mode asks Claude for two things:
+// Server only. Smart mode asks Claude for three things:
 // - plan: rules for a new direction or style request (searches, playlists, artists, genres, eras, words, descriptions);
-// - update: ratings for songs not yet rated, and revised rules after the listener's feedback.
+// - update: ratings for songs not yet rated, and revised rules after the listener's feedback;
+// - search: the songs that best fit a description, for Smart search in the queue.
 // The client calls at most once per song. The free local engine stays the fallback, so every
 // failure here is reported to the client and never blocks recommendations.
 import Anthropic from "@anthropic-ai/sdk";
@@ -8,6 +9,8 @@ import { cleanRules, cleanStrings, rulesSchema, type SessionRules, type SmartPla
 
 export type RankSong = {name: string; artist: string; album?: string; genres?: string[]; year?: string};
 export type UpdateRequest = {direction: string; rules: SessionRules; history: string[]; songs: RankSong[]};
+/** A song Claude suggests for a Smart search, found afterwards in the Apple Music catalog. */
+export type Suggestion = {title: string; artist: string; why: string};
 
 const model = () => process.env.DISTILLATE_SMART_MODEL || "claude-haiku-5-5";
 let client: Anthropic | undefined;
@@ -81,8 +84,14 @@ const updateSystem = `${engine}
 
 You are updating a session in progress. You receive the direction, the current rules, the session so far, and songs the engine is considering that you haven't rated.
 
-1. Rate each song from 0 (clearly wrong) to 10 (a perfect fit) for this direction and this listener, and estimate its energy from 0 (slow, quiet and calm) to 10 (fast, loud and intense), regardless of fit. The listener's Energy setting uses these estimates, since the engine can't hear tempo. Use what you know about the recording: its sound, mood, lyrics, and where it is known from (an anime, film or game). If you don't know a song, judge from the artist, album and genre, and keep the score between 3 and 6 unless those clearly fit or clearly don't.
+1. Rate each song from 0 (clearly wrong) to 10 (a perfect fit) for this direction and this listener, and estimate its energy from 0 (slow, quiet and calm) to 10 (fast, loud and intense), regardless of fit. The listener's Energy setting uses these estimates, since the engine can't hear tempo. Use what you know about the recording: its sound, mood, lyrics, and where it is known from (an anime, film or game). If you don't know a song, judge from the artist, album and genre, and keep the score between 3 and 6 unless those clearly fit or clearly don't. Another version of a song already played in the session (a remix, live or acoustic take, TV size, remaster, sped-up edit or cover) adds little, so score it no higher than 5 unless the listener asked for versions.
 2. Return revised rules that replace the current ones. Keep what still works, and change the rules to reflect the listener's ratings, notes, skips and stars: raise artists, genres, eras and words the listener liked, lower or add negative weights for those they rated low or skipped, and rewrite fits and misfits if the feedback shows what they want more precisely. Only treat a skip as a dislike when it repeats a pattern. Drop searches that have been used and add new ones. Keep focus as it is unless the listener's notes change what they asked for.`;
+
+const searchSystem = `A listener of Distillate, a music player built on the Apple Music catalog, describes a song they want to add to their queue. The description may identify one song, as in "the intro to Tokyo Ghoul season 2", "the song from the Stranger Things pool scene" or "that 2010s song that goes 'I'm on the next level'", or it may describe a kind of song, as in "a sad piano ballad from a Ghibli film".
+
+Return up to 8 real, released recordings that best fit, best fit first, so the listener can choose. When the description identifies a specific song, put that song first, then other strong candidates if you aren't sure (for example the other opening of that season, or the ending), then closely related songs such as other songs by the same artist from the same work. Don't pad the list with weak matches: fewer songs are better than wrong ones.
+
+For each song, give the title and the artist exactly as Apple Music most likely lists them (for Japanese songs, the official title as released, which may be in Japanese or in Latin letters, and the artist's official spelling), and in "why", under 12 words, what makes it fit, such as "Opening of Tokyo Ghoul √A (season 2)".`;
 
 // ---- Claude calls ----------------------------------------------------------------------------
 const planSchema = {
@@ -98,6 +107,14 @@ const updateSchema = {
     rules: rulesSchema,
   },
   required: ["scores", "rules"], additionalProperties: false,
+};
+
+const searchSchema = {
+  type: "object",
+  properties: {songs: {type: "array", items: {type: "object",
+    properties: {title: {type: "string"}, artist: {type: "string"}, why: {type: "string"}},
+    required: ["title", "artist", "why"], additionalProperties: false}}},
+  required: ["songs"], additionalProperties: false,
 };
 
 function json(message: Anthropic.Message) {
@@ -117,6 +134,29 @@ export async function planDirection(direction: string, signal?: AbortSignal): Pr
   }, {signal});
   const result = json(message);
   return {rules: cleanRules(result.rules), playlists: cleanStrings(result.playlists, 3, 60)};
+}
+
+export async function searchSongs(query: string, signal?: AbortSignal): Promise<Suggestion[]> {
+  const message = await anthropic().messages.create({
+    model: model(), max_tokens: 2000,
+    output_config: {effort: "low", format: {type: "json_schema", schema: searchSchema}},
+    system: searchSystem,
+    messages: [{role: "user", content: "The listener's description:\n" + query}],
+  }, {signal});
+  return cleanSuggestions(json(message).songs);
+}
+
+/** Keeps well-formed suggestions only: at most 8, without repeats. */
+export function cleanSuggestions(value: unknown): Suggestion[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  return value.flatMap(item => {
+    const title = text(item?.title, 200), artist = text(item?.artist, 200), why = text(item?.why, 120);
+    const key = (title + "|" + artist).toLowerCase();
+    if (!title || !artist || seen.has(key)) return [];
+    seen.add(key);
+    return [{title, artist, why}];
+  }).slice(0, 8);
 }
 
 const songLine = (song: RankSong, index: number) => index + ". " + [song.name, song.artist, song.album,
@@ -150,6 +190,7 @@ export async function updateSession({direction, rules, history, songs}: UpdateRe
 // ---- Request validation ----------------------------------------------------------------------
 const text = (value: unknown, length: number) => typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, length) : "";
 export const parseDirection = (body: Record<string, unknown>) => text(body.direction, 1000);
+export const parseQuery = (body: Record<string, unknown>) => text(body.query, 300);
 
 export function parseUpdateRequest(body: Record<string, unknown>): UpdateRequest | null {
   const direction = text(body.direction, 1000);

@@ -97,6 +97,32 @@ export async function searchStyleSongs(term: string, access: MusicAccess | null,
   return uniqueSongs(tracks.flat().filter(song => song.type === "songs"));
 }
 
+// Finds Smart search suggestions in the Apple Music catalog: for each, the first search result
+// whose title and artist match, or failing that whose title matches (artist names are often
+// spelled differently, as with Japanese artists). Suggestions with no match are left out.
+const plain = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const overlaps = (a: string, b: string) => !!a && !!b && (a.includes(b) || b.includes(a));
+export async function findSuggestions<T extends {title: string; artist: string}>(suggestions: T[], access: MusicAccess | null, signal: AbortSignal) {
+  const store = await storefront(access, signal);
+  const endpoint = "/v1/catalog/" + store + "/search";
+  const found = await Promise.all(suggestions.map(async suggestion => {
+    const results = onlySongs(await search(endpoint, ["songs"], suggestion.title + " " + suggestion.artist, access, signal).catch(error => {
+      if (signal.aborted) throw error;
+      return [];
+    }) as Song[]);
+    const title = plain(suggestion.title), artist = plain(suggestion.artist);
+    const score = (song: Song) => overlaps(plain(song.attributes.name), title) ? overlaps(plain(song.attributes.artistName), artist) ? 2 : 1 : 0;
+    const best = results.reduce<Song | undefined>((chosen, song) => score(song) > (chosen ? score(chosen) : 0) ? song : chosen, undefined);
+    return best && {song:best, suggestion};
+  }));
+  const seen = new Set<string>();
+  return found.filter((item): item is {song: Song; suggestion: T} => {
+    if (!item || seen.has(songKey(item.song))) return false;
+    seen.add(songKey(item.song));
+    return true;
+  });
+}
+
 export const songKey = (song: Song) => song.type === "songs" ? song.id : song.attributes.playParams?.catalogId || "library:" + song.id;
 const uniqueSongs = (songs: Song[]) => [...new Map(songs.map(song => [songKey(song), song])).values()];
 const onlySongs = (items: Song[]) => items.filter(item => ["songs", "library-songs"].includes(item.type) && item.attributes?.name && item.attributes?.artistName);

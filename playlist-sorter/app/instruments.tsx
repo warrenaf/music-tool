@@ -12,7 +12,7 @@ const paths = {
   layers: "m3 8 9-5 9 5-9 5z M3 12l9 5 9-5 M3 16l9 5 9-5",
   previous: "M6 5v14 M18 5l-10 7 10 7z", next: "M18 5v14 M6 5l10 7-10 7z",
   play: "m8 5 11 7-11 7z", pause: "M7 5h3v14H7z M14 5h3v14h-3z",
-  plus: "M12 5v14M5 12h14", check: "m4 12 5 5L20 6",
+  plus: "M12 5v14M5 12h14", grip: "M5 9h14M5 15h14", check: "m4 12 5 5L20 6",
   queue: "M3 6h17M3 11h12M3 16h8m6-2 5 3-5 3z",
   folder: "M3 6h7l2 3h9v11H3z", refresh: "M20 10a8 8 0 1 0-.8 7M20 4v6h-6",
   chevron: "m9 5 7 7-7 7", back: "m15 5-7 7 7 7", note: "M4 4h16v12H9l-5 4z M8 8h8m-8 4h5",

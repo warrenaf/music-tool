@@ -19,11 +19,16 @@ const fake = createServer((req, res) => {
       return res.end(JSON.stringify({type: "error", error: {type: "invalid_request_error", message: "test failure"}}));
     }
     const updating = body.system.includes("updating a session");
+    const searching = body.system.includes("describes a song");
     const rules = {artists: [{name: "Goose house", weight: 3}, {name: "Aimer", weight: 9}, {name: "goose house", weight: 1}, {name: "TK", weight: 0}],
       genres: [{name: "Anime", weight: 2}], eras: [{from: 2016, to: 2010, weight: 1}, {from: 2008, to: 2018, weight: 1}],
       words: [{name: "TV Size", weight: -2}], fits: ["Anime. J-Pop. Acoustic ballad. 2010s."], misfits: ["Anime. Rock. Opening theme."],
       searches: ["Goose house Hikaru Nara", "ZONE secret base", 7]};
-    const text = updating
+    const text = searching
+      ? JSON.stringify({songs: [{title: "Munou", artist: "österreich", why: "Opening of Tokyo Ghoul √A"},
+        {title: "munou", artist: "Österreich", why: "repeat"}, {title: "", artist: "Nobody", why: "blank"},
+        {title: "Unravel", artist: "TK from Ling tosite sigure", why: "Opening of season 1"}]})
+      : updating
       ? JSON.stringify({scores: [{index: 0, score: 9, energy: 3}, {index: 1, score: 2, energy: 12}, {index: 7, score: 10, energy: 8}], rules: {...rules, searches: ["Aimer Kataomoi"]}})
       : JSON.stringify({rules, playlists: ["sad anime"]});
     res.writeHead(200, {"content-type": "application/json"});
@@ -90,7 +95,16 @@ try {
   assert.match(requests.at(-1).body.system, /can only follow rules written in this exact form/);
   assert.equal(updated.remaining, 1);
 
-  assert.equal((await smart({kind: "plan", direction: "city pop"})).status, 200);
+  // Smart search: suggestions are cleaned up (no repeats, no blanks, at most 8) and use the same allowance.
+  assert.equal((await smart({kind: "search", query: " "})).status, 400, "search needs a description");
+  const search = await smart({kind: "search", query: "the intro to tokyo ghoul season 2"});
+  assert.equal(search.status, 200);
+  const searched = await search.json();
+  assert.deepEqual(searched.songs, [{title: "Munou", artist: "österreich", why: "Opening of Tokyo Ghoul √A"},
+    {title: "Unravel", artist: "TK from Ling tosite sigure", why: "Opening of season 1"}]);
+  assert.match(requests.at(-1).body.system, /best fit first/);
+  assert.match(requests.at(-1).body.messages[0].content, /tokyo ghoul season 2/);
+  assert.equal(searched.remaining, 0);
   const usedUp = await smart({kind: "plan", direction: "city pop"});
   assert.equal(usedUp.status, 429);
   assert.equal((await usedUp.json()).code, "allowance");
