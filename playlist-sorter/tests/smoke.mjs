@@ -88,7 +88,7 @@ try {
     const url = new URL(route.request().url());
     if (url.origin === base) return route.continue();
     if (url.hostname === "js-cdn.music.apple.com") return route.fulfill({ contentType: "application/javascript", body:
-      "let attempts = 0; window.MusicKit = { PlaybackStates: {completed:10, ended:5, playing:2, paused:3}, configure: async ({app}) => (window.musicKitApp = app.name, { get isAuthorized() { return !!sessionStorage.getItem('test-user') }, get musicUserToken() { return sessionStorage.getItem('test-user') ?? undefined }, authorize: async () => { if (++attempts === 1) throw Error(); sessionStorage.setItem('test-user', 'test-user'); return 'test-user' }, unauthorize: async () => { sessionStorage.removeItem('test-user'); window.musicKitDisconnects = (window.musicKitDisconnects ?? 0) + 1; }, addEventListener: (name, cb) => { window.playerEvent = cb }, removeEventListener: () => {}, setQueue: async options => { window.queuedSong = options.song; window.playhead = 0 }, get currentPlaybackTime() { return window.playhead ?? 0 }, get currentPlaybackDuration() { return 180 }, seekToTime: async seconds => { window.playhead = seconds }, play: async () => { window.playingSong = true }, pause: async () => { window.playingSong = false } }) }; document.dispatchEvent(new Event('musickitloaded'));" });
+      "let attempts = 0; window.MusicKit = { PlaybackStates: {completed:10, ended:5, playing:2, paused:3}, configure: async ({app}) => (window.musicKitApp = app.name, { get isAuthorized() { return !!sessionStorage.getItem('test-user') }, get musicUserToken() { return sessionStorage.getItem('test-user') ?? undefined }, authorize: async () => { if (++attempts === 1) throw Error(); sessionStorage.setItem('test-user', 'test-user'); return 'test-user' }, unauthorize: async () => { sessionStorage.removeItem('test-user'); window.musicKitDisconnects = (window.musicKitDisconnects ?? 0) + 1; }, addEventListener: (name, cb) => { window.playerEvent = cb }, removeEventListener: () => {}, setQueue: async options => { if (window.failLoads > 0) { window.failLoads--; throw Error('One or more items could not be resolved: ' + options.song) } window.queuedSong = options.song; window.playhead = 0 }, get currentPlaybackTime() { return window.playhead ?? 0 }, get currentPlaybackDuration() { return 180 }, seekToTime: async seconds => { window.playhead = seconds }, play: async () => { window.playingSong = true }, pause: async () => { window.playingSong = false } }) }; document.dispatchEvent(new Event('musickitloaded'));" });
     if (url.hostname === "test.mzstatic.com") return route.fulfill({
       contentType: "image/gif", body: Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64")
     });
@@ -747,6 +747,18 @@ try {
   const normalPick = page.waitForRequest(req => req.url().endsWith("/__test/embed") && req.postDataJSON().texts[0] === "Music");
   await button("Skip").click();
   await normalPick;
+  // A song Apple can't play here is skipped; several in a row stop with a message.
+  const skipReady = () => page.waitForFunction(() => !document.querySelector("button[aria-label=Skip]")?.disabled);
+  await skipReady();
+  await page.evaluate(() => { window.failLoads = 1; window.playingSong = false; });
+  await button("Skip").click();
+  await page.getByText(/^Skipped “.+”: Apple Music can’t play it here\.$/).waitFor();
+  assert.equal(await page.evaluate(() => window.playingSong), true);
+  await skipReady();
+  await page.evaluate(() => { window.failLoads = 10; });
+  await button("Skip").click();
+  await page.getByText(/or the songs before it\. Check your connection, then press Skip\./).waitFor();
+  await page.evaluate(() => { window.failLoads = 0; });
   // A request overrides a pool-only session and finds a song that exists only in the catalog.
   await nextRequest.fill("Play Song 77");
   await button("Request next song").click();

@@ -35,6 +35,11 @@ const nativeAhead = 15;
 const queueItem = (song: Song): QueueItem => ({song:song.attributes.playParams?.catalogId ?? song.id,
   library:song.type === "library-songs" && !song.attributes.playParams?.catalogId,
   title:song.attributes.name, artist:song.attributes.artistName, key:songKey(song)});
+/** A song Apple Music can't load: unavailable in this country, withdrawn, or not downloaded while offline. */
+class Unplayable extends Error {}
+const unresolved = /could not be resolved|unavailable|not available/i;
+// Songs in a row skipped as unplayable before giving up.
+const maxSkips = 3;
 const defaultCatalogSetup: CatalogSetup = {enabled:false, direction:""};
 // A session without a name is named after its direction.
 function defaultTitle(direction: string) {
@@ -111,6 +116,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   const ahead = useRef<AbortController | null>(null);
   const selectedDirection = (catalogSetup.enabled ? catalogSetup.direction : prompt).trim();
   function commit(next?: Session) { latest.current = next; setSession(next); }
+  const skips = useRef(0);
   // Background work reads the latest settings and stars, not the ones from when it started.
   const live = useRef({settings, starred, catalog:catalogSetup.enabled});
   live.current = {settings, starred, catalog:catalogSetup.enabled};
@@ -187,7 +193,11 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     const id = songKey(song);
     if (loaded.current !== id) {
       loaded.current = "";
-      await player.setQueue(queueItem(song));
+      try { await player.setQueue(queueItem(song)); }
+      catch (error) {
+        if (signal.aborted || error instanceof AppleError && [401,403].includes(error.status)) throw error;
+        throw new Unplayable(error instanceof Error ? error.message : "");
+      }
       sentAhead.current = [];
       signal.throwIfAborted();
       loaded.current = id;
@@ -205,9 +215,43 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
       }
       signal.throwIfAborted();
       setPlaying(true);
-    } catch {
+    } catch (error) {
+      // Apple reports a song it can't play here only once playback is asked for, on some players.
+      if (!signal.aborted && error instanceof Error && unresolved.test(error.message)) throw new Unplayable(error.message);
       throw Error("Playback couldn’t start. Press Play to retry this track.");
     }
+  }
+
+  /**
+   * Plays a song, or moves past it when Apple Music can't play it here (not in this country's
+   * catalog, withdrawn, or not downloaded while offline). Stops after a few in a row, which usually
+   * means the connection, not the songs.
+   */
+  async function startTrack(song: Song, signal: AbortSignal) {
+    try {
+      await play(song, signal);
+      skips.current = 0;
+    } catch (error) {
+      if (!(error instanceof Unplayable) || signal.aborted) { skips.current = 0; throw error; }
+      const name = song.attributes.name;
+      if (++skips.current > maxSkips) {
+        skips.current = 0;
+        throw Error(`Apple Music couldn’t play “${name}” or the songs before it. Check your connection, then press Skip.`);
+      }
+      dropUnplayable(song);
+      await advance(undefined, signal);
+      setMessage(`Skipped “${name}”: Apple Music can’t play it here.`);
+    }
+  }
+
+  /** Takes a song Apple can't play out of the session: out of the pool, and out of what was played. */
+  function dropUnplayable(song: Song) {
+    const now = latest.current;
+    if (!now) return;
+    const key = songKey(song);
+    const last = now.feedback.at(-1);
+    commit({...now, pool:now.pool.filter(item => songKey(item) !== key), seen:new Set(now.seen).add(key),
+      feedback:last && songKey(last.song) === key ? now.feedback.slice(0, -1) : now.feedback});
   }
 
   async function switchTrack(next: Session | undefined, signal: AbortSignal, autoplay = true) {
@@ -218,7 +262,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     setPlaying(false);
     setFinished("");
     commit(next);
-    if (next?.current && autoplay) await play(next.current, signal);
+    if (next?.current && autoplay) await startTrack(next.current, signal);
   }
 
   async function advance(outcome: Feedback["listen"], signal: AbortSignal) {
@@ -542,7 +586,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
       setRequestDraft("");
       setTab("player");
       setScreen("session");
-      if (next.current) await play(next.current, signal);
+      if (next.current) await startTrack(next.current, signal);
       else showRecommendationStatus();
     });
   }
@@ -826,7 +870,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
           if (!track || !player) return;
           void run("Updating playback…", async signal=>{
             if (playing) { await player.pause(); setPlaying(false); }
-            else await play(track, signal);
+            else await startTrack(track, signal);
           });
         }}
         onNext={()=>{
