@@ -60,10 +60,11 @@ export const guideTopics: Topic[] = [
     {title:"Smart recommendations", text:"Smart recommendations use Claude to understand descriptive directions and judge which songs fit. Claude also writes rules for the session, and the on-device engine keeps following them, even offline. Turn it on or off in Configuration → Settings. It’s on by default."},
     {title:"Daily smart picks", text:"Everyone gets a number of free smart picks each day, and Settings shows how many are left. A session uses at most one per song. Ratings, notes and setting changes never use one, and each new Smart search in Queue uses one. When they run out, picks continue on your device and Smart search becomes regular search until the next day."},
   ]},
-  {title:"Session configuration", summary:"Choose where songs come from.", steps:[
+  {title:"Session configuration", summary:"Choose where songs come from and what to build around.", steps:[
     {title:"My pool", text:"In Configuration → Direction, My pool plays from sources you choose. Choose Select music sources to search your library or the Apple Music catalog for playlists, artists, albums and songs."},
     {title:"No source", text:"No source skips the pool. Distillate finds songs in the Apple Music catalog from your description alone."},
-    {title:"Refresh session", text:"After changing sources or the description, choose Refresh session to rebuild the pool. Changes in Settings don’t need a refresh."},
+    {title:"Staple songs", text:"Choose Staple songs in Configuration → Direction and pick up to 5 songs that capture the sound you want. Picks lean toward songs like them, outside searches start from their artists, and Smart recommendations read them with your direction. They can play during the session too. Changes apply from the next pick, without a refresh."},
+    {title:"Refresh session", text:"After changing sources or the description, choose Refresh session to rebuild the pool. Changes in Settings and Staple songs don’t need a refresh."},
   ]},
   {title:"Session settings", summary:"Tune variety, energy and replays.", steps:[
     {title:"Variety", text:"In Configuration → Settings, Artist Variability limits how often one artist plays: no limit at 0, 3 songs in any 12 at 0.5, and no repeats while other artists remain at 1. Genre Variability works the same way, more loosely."},

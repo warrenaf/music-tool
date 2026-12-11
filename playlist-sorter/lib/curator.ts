@@ -53,6 +53,19 @@ function historyLines(history: Feedback[], starred: ReadonlySet<string>) {
   });
 }
 
+/** The most staple songs a session can have. */
+export const stapleLimit = 5;
+const stapleLine = (song: Song) => (song.attributes.name + " – " + song.attributes.artistName).slice(0, 90);
+/**
+ * The direction as Claude reads it: the listener's words, then the staple songs the session is
+ * built around. Without staples it's the direction itself, so existing plans and caches still match.
+ */
+export function stapleDirection(direction: string, staples: Song[] = []) {
+  if (!staples.length) return direction;
+  const tail = "Staple songs to build the vibe around: " + staples.slice(0, stapleLimit).map(stapleLine).join("; ") + ".";
+  return (direction.slice(0, 1000 - tail.length - 2).trim() + "\n\n" + tail).trim();
+}
+
 export function skipFeedback(playhead: number, duration: number): Feedback["listen"] {
   const remaining = duration - playhead;
   return playhead > 0 && remaining >= 0 && remaining <= 30 ? undefined : "skipped";
@@ -99,7 +112,7 @@ export function parseRequest(text: string) {
   return {term, style};
 }
 
-export async function catalogPool(direction: string, access: MusicAccess | null, signal: AbortSignal, plan?: SmartPlan) {
+export async function catalogPool(direction: string, access: MusicAccess | null, signal: AbortSignal, plan?: SmartPlan, staples: Song[] = []) {
   const [positive] = direction.split(/\b(?:but avoid|avoid|without|exclude|no)\s+/i);
   const examples = [...positive.matchAll(/\(([^()]+)\)|"([^"]+)"/g)]
     .flatMap(([, list, title]) => title ? [title] : list.split(/[,;]/));
@@ -115,12 +128,14 @@ export async function catalogPool(direction: string, access: MusicAccess | null,
     const key = normalize(term);
     if (key) unique.set(key, term);
   }
-  const terms = [...unique.values()].slice(0, 6);
+  // Staple songs' artists come first, so a session without sources starts around them.
+  const stapleTerms = [...new Set(staples.map(song => song.attributes.artistName))].slice(0, 3);
+  const terms = [...new Set([...stapleTerms, ...unique.values()])].slice(0, 6 + stapleTerms.length);
   // Smart mode searches for the artists and songs Claude suggests, plus Apple's mood playlists.
   // The direction's own words still run, so a plan can only add songs.
   if (!plan || usingDownloads()) return searchCatalogSongs(terms.length ? terms : ["music"], access, signal);
   const [songs, ...playlists] = await Promise.all([
-    searchCatalogSongs([...plan.rules.searches.slice(0, 8), ...terms.slice(0, 2)], access, signal),
+    searchCatalogSongs([...plan.rules.searches.slice(0, 8), ...terms.slice(0, 2 + stapleTerms.length)], access, signal),
     ...plan.playlists.slice(0, 2).map(term => searchStyleSongs(term, access, signal).catch(error => {
       if (signal.aborted) throw error;
       return [] as Song[];
@@ -129,11 +144,15 @@ export async function catalogPool(direction: string, access: MusicAccess | null,
   return [...new Map([...songs, ...playlists.flat()].map(song => [songKey(song), song])).values()];
 }
 
-export async function picks(songs: Song[], seen: Set<string>, prompt: string, history: Feedback[], signal: AbortSignal, settings = defaultSettings, starred: ReadonlySet<string> = new Set(), referencePool = songs, oneOff = false, memory?: Pick<SmartMemory, "rules" | "ratings" | "energy">, limit = 3) {
+export async function picks(songs: Song[], seen: Set<string>, prompt: string, history: Feedback[], signal: AbortSignal, settings = defaultSettings, starred: ReadonlySet<string> = new Set(), referencePool = songs, oneOff = false, memory?: Pick<SmartMemory, "rules" | "ratings" | "energy">, limit = 3, staples: Song[] = []) {
   const {energy, artistVariability, genreVariability} = settings;
   const recent = history.slice(-16);
   const anchors = [...new Map([...referencePool, ...history.map(item => item.song)].map(song =>
     [recordingKey(song), song])).entries()].filter(([key]) => starred.has(key)).slice(-8).map(([, song]) => song);
+  // Staple songs anchor every pick more strongly than starred songs. A one-off request ignores them.
+  const staplesUsed = oneOff ? [] : staples.slice(0, stapleLimit);
+  const stapleArtists = new Set(staplesUsed.map(song => normalize(song.attributes.artistName)));
+  const stapleGenres = new Set(staplesUsed.flatMap(songGenres));
   const [positive, ...avoid] = prompt.split(/\b(?:but avoid|avoid|without|exclude|no)\s+/i);
   const vibes = mixVibes(positive, referencePool);
   const rules = repeatRules(prompt);
@@ -176,7 +195,8 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
     const rating = ratings[recordingKey(song)];
     // A rating replaces the rules' guess for that song: Claude judged the recording itself.
     const guided = rating === undefined ? ruled : (rating - 5) * 0.45 + ruled * 0.3;
-    return {song, artist, genre, affinities, lexical, exact, guided, sample:Math.random(),
+    const kinship = (stapleArtists.has(artist) ? 2 : 0) + genres.filter(item => stapleGenres.has(item)).length * 0.5;
+    return {song, artist, genre, affinities, lexical, exact, guided, kinship, sample:Math.random(),
       artistRepeat:repeatPressure(artistHistory.get(artist)),
       genreRepeat:genre ? repeatPressure(genreHistory.get(genre)) : 0};
   });
@@ -241,7 +261,7 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
   const fits = sessionRules?.fits ?? [], misfits = sessionRules?.misfits ?? [];
   const planTexts = [...fits, ...misfits];
   const contextTexts = [...directionTexts, ...recent.map(item => describe(item.song)), ...notes.map(note => note.text),
-    ...anchors.map(describe), ...planTexts];
+    ...anchors.map(describe), ...planTexts, ...staplesUsed.map(describe)];
   const budget = 80 - contextTexts.length;
   const shortlist = new Set<typeof candidates[number]>();
   const artistLimit = new Map<string, number>();
@@ -260,6 +280,9 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
   }
   const shortlistCap = Math.round(3 + (1 - artistVariation) * 5);
   const perVibe = Math.floor(budget / (vibes.length + 2));
+  // Songs that share an artist or genre with a staple song get room on the shortlist.
+  if (staplesUsed.length) take([...candidates].filter(item => item.kinship > 0)
+    .sort((a,b) => b.kinship - a.kinship || lexicalScore(b) - lexicalScore(a)), perVibe, shortlistCap);
   vibes.forEach((_, index) => take([...candidates].filter(item => item.affinities[index] > 0)
     .sort((a,b) => b.affinities[index] - a.affinities[index] || lexicalScore(b) - lexicalScore(a)), perVibe, shortlistCap));
   take([...candidates].sort((a,b) => lexicalScore(b) - lexicalScore(a)), Math.floor(budget / 2), shortlistCap);
@@ -274,6 +297,7 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
   const noteOffset = historyOffset + recent.length;
   const starOffset = noteOffset + notes.length;
   const planOffset = starOffset + anchors.length;
+  const stapleOffset = planOffset + planTexts.length;
   const slowVectors = energyVectors.slice(0, slowAnchors.length), fastVectors = energyVectors.slice(slowAnchors.length);
   const closeness = (vector: number[], group: number[][]) => group.reduce((sum, anchor) => sum + similarity(vector, anchor), 0) / group.length;
   const energies = energyRanks(shortlistItems.map((item, i) => {
@@ -318,6 +342,9 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
     if (anchors.length) {
       score += 1.35 * Math.max(...anchors.map((_, index) => similarity(vector, vectors[starOffset + index])));
     }
+    if (staplesUsed.length) {
+      score += 1.6 * Math.max(...staplesUsed.map((_, index) => similarity(vector, vectors[stapleOffset + index])));
+    }
     const tempoDistance = Math.abs(energies[i] - tempoTarget);
     score += tempoWeight * (1 - tempoDistance) ** 2;
     return {song, vibe, score, tempoBand:Math.floor(tempoDistance * 10), lastVibeIndex:vibeOrder[vibeIndex] ?? -1, relaxed};
@@ -327,9 +354,11 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
     || (rotateVibes ? a.lastVibeIndex - b.lastVibeIndex : 0) || b.score - a.score).slice(0, limit);
 }
 
-export async function surprise(pool: Song[], seen: Set<string>, prompt: string, history: Feedback[], seeds: Song[], access: MusicAccess | null, signal: AbortSignal, settings: RecommendationSettings, starred: ReadonlySet<string>, oneOff = false, memory?: SmartMemory) {
+export async function surprise(pool: Song[], seen: Set<string>, prompt: string, history: Feedback[], seeds: Song[], access: MusicAccess | null, signal: AbortSignal, settings: RecommendationSettings, starred: ReadonlySet<string>, oneOff = false, memory?: SmartMemory, staples: Song[] = []) {
   const favorites = history.filter(item => starred.has(recordingKey(item.song)) || weight(item) > 0).sort((a,b) => Number(starred.has(recordingKey(b.song))) - Number(starred.has(recordingKey(a.song))) || weight(b) - weight(a)).map(item => item.song);
-  const anchors = [...favorites, ...seeds];
+  // Outside searches start from a staple song (a different one each time), then favorites.
+  const stapleSeeds = oneOff ? [] : [...staples].sort(() => Math.random() - 0.5).slice(0, 2);
+  const anchors = [...stapleSeeds, ...favorites, ...seeds];
   const queryText = oneOff ? searchPhrase(prompt) : prompt;
   const terms = new Set([queryText.slice(0,100), ...anchors.slice(0,3).map(song => song.attributes.artistName),
     ...anchors.slice(0,3).flatMap(song => song.attributes.genreNames ?? [])]);
@@ -341,12 +370,12 @@ export async function surprise(pool: Song[], seen: Set<string>, prompt: string, 
     ...shuffled(rules.artists.filter(item => item.weight > 0).map(item => item.name)).slice(0,2)] : [];
   const results = await searchCatalogSongs([...planned, ...[...terms].filter(Boolean).slice(0, rules ? 3 : 7)], access, signal);
   const ids = new Set([...seen, ...pool.map(songKey)]);
-  const recordings = new Set([...pool, ...history.map(item => item.song), ...seeds].map(recordingKey));
+  const recordings = new Set([...pool, ...history.map(item => item.song), ...seeds, ...staples].map(recordingKey));
   const outside = new Map<string, Song>();
   for (const song of results) {
     if (!ids.has(songKey(song)) && !recordings.has(recordingKey(song))) outside.set(songKey(song), song);
   }
-  const [pick] = await picks([...outside.values()], seen, prompt, history, signal, settings, starred, pool, oneOff, memory);
+  const [pick] = await picks([...outside.values()], seen, prompt, history, signal, settings, starred, pool, oneOff, memory, 3, staples);
   return pick;
 }
 
@@ -431,18 +460,20 @@ export async function requestPick(pool: Song[], seen: Set<string>, text: string,
  * Otherwise, and whenever Smart mode can't answer, the existing rules and ratings carry on locally.
  * expand adds songs from the rules' search backlog to the pool (sessions without fixed sources).
  */
-export async function smartStep({prompt, pool, seen, history, starred, settings, memory, allowCall, expand, access, signal}: {
-  prompt: string; pool: Song[]; seen: Set<string>; history: Feedback[]; starred: ReadonlySet<string>;
+export async function smartStep({prompt, staples = [], pool, seen, history, starred, settings, memory, allowCall, expand, access, signal}: {
+  prompt: string; staples?: Song[]; pool: Song[]; seen: Set<string>; history: Feedback[]; starred: ReadonlySet<string>;
   settings: RecommendationSettings; memory?: SmartMemory; allowCall: boolean; expand: boolean;
   access: MusicAccess | null; signal: AbortSignal;
 }): Promise<{memory?: SmartMemory; pool: Song[]; called: boolean}> {
   const mark = tasteMark(history, starred);
-  let current = memory?.direction === prompt ? memory : undefined;
+  // Claude reads the staple songs with the direction; changing them starts new rules.
+  const direction = stapleDirection(prompt, staples);
+  let current = memory?.direction === direction ? memory : undefined;
   if (!current) {
-    const cached = cachedPlan(prompt);
-    const plan = cached ?? (allowCall ? await smartPlan(prompt, signal) : undefined);
+    const cached = cachedPlan(direction);
+    const plan = cached ?? (allowCall ? await smartPlan(direction, signal) : undefined);
     if (!plan) return {pool, called:false};
-    current = {direction:prompt, rules:plan.rules, ratings:{}, mark, used:[]};
+    current = {direction, rules:plan.rules, ratings:{}, mark, used:[]};
     if (!cached) return {memory:current, pool, called:true};
   }
   if (!allowCall || !smartReady() || usingDownloads()) return {memory:current, pool, called:false};
@@ -466,13 +497,13 @@ export async function smartStep({prompt, pool, seen, history, starred, settings,
     }
   }
   // Claude rates the songs the local engine likes best among those it hasn't rated yet.
-  const local = await picks(pool, seen, prompt, history, signal, settings, starred, pool, false, current, 60);
+  const local = await picks(pool, seen, prompt, history, signal, settings, starred, pool, false, current, 60, staples);
   const unrated = local.map(item => item.song).filter(song => current.ratings[recordingKey(song)] === undefined).slice(0, 24);
   if (!unrated.length && !changed) return {memory:{...current, used}, pool, called:false};
-  const result = await smartUpdate(prompt, current.rules, historyLines(history, starred), unrated, signal);
+  const result = await smartUpdate(direction, current.rules, historyLines(history, starred), unrated, signal);
   if (!result) return {memory:{...current, used}, pool, called:false};
   const ratings = {...current.ratings}, energy = {...current.energy};
   result.scores.forEach((score, i) => { if (score !== null) ratings[recordingKey(unrated[i])] = score; });
   result.energies.forEach((value, i) => { if (value !== null) energy[recordingKey(unrated[i])] = value; });
-  return {memory:{direction:prompt, rules:result.rules, ratings, energy, mark, used}, pool, called:true};
+  return {memory:{direction, rules:result.rules, ratings, energy, mark, used}, pool, called:true};
 }

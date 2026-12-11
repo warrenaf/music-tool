@@ -2,6 +2,8 @@ import { useState, type CSSProperties } from "react";
 import type { RecommendationSettings } from "../lib/recommendation-settings";
 import type { CatalogSetup } from "../lib/sessions";
 import type { Resource } from "../lib/pool";
+import type { Song } from "../lib/music";
+import StapleDialog from "./staple-dialog";
 import { Icon, PanelTitle } from "./instruments";
 import { SmartToggle, smartHint } from "./smart-toggle";
 
@@ -14,6 +16,11 @@ type Props = {
   /** Shown while the name is empty: the name the session saves under. */
   namePlaceholder: string;
   onName: (value: string) => void;
+  /** Songs the session's sound is built around. */
+  staples: Song[];
+  onStaples: (songs: Song[]) => void;
+  onFindStaples: (query: string, signal: AbortSignal) => Promise<Song[]>;
+  canSearch: boolean;
   settings: RecommendationSettings;
   catalogSetup: CatalogSetup;
   busy: boolean;
@@ -38,6 +45,7 @@ const controls = [
 export default function ConfigurationPanel(p: Props) {
   const [tab, setTab] = useState<"settings" | "direction">("direction");
   const [showInfo, setShowInfo] = useState(false);
+  const [choosingStaples, setChoosingStaples] = useState(false);
   const creating = p.mode === "new";
   return <section className="panel config-panel" aria-label="Session configuration">
     <PanelTitle icon="sliders" end={tab === "settings" && <button className="settings-info-key" aria-label="Info"
@@ -70,10 +78,19 @@ export default function ConfigurationPanel(p: Props) {
             <Icon name="layers"/><span>{p.sources.length ? p.sources.map(s=>s.attributes.name).join(", ") : "Select music sources"}</span><Icon name="chevron" size={15}/>
           </button>}
         </div>
-        <label className="field-group"><span className="micro">Session name</span>
-          <input type="text" aria-label="Session name" maxLength={80} value={p.name} placeholder={p.namePlaceholder}
-            onChange={e=>p.onName(e.target.value)}/>
-        </label>
+        <div className="config-pair">
+          <label className="field-group"><span className="micro">Session name</span>
+            <input type="text" aria-label="Session name" maxLength={80} value={p.name} placeholder={p.namePlaceholder}
+              onChange={e=>p.onName(e.target.value)}/>
+          </label>
+          <div className="field-group"><span className="micro">Staple songs</span>
+            <button type="button" className="staple-select" aria-haspopup="dialog" aria-label="Choose staple songs"
+              onClick={()=>setChoosingStaples(true)}>
+              <Icon name="star"/><span>{p.staples.length ? p.staples.map(song=>song.attributes.name).join(", ") : "Choose songs"}</span>
+              <Icon name="chevron" size={15}/>
+            </button>
+          </div>
+        </div>
         <label className="field-group direction-field"><span className="micro">Listening direction</span>
           <textarea aria-label="What do you want to hear?" placeholder={p.catalogSetup.enabled
             ? "Try warm jazz piano for a late night" : "Describe the sound you’re looking for…"}
@@ -86,5 +103,7 @@ export default function ConfigurationPanel(p: Props) {
         </button>
       </div>
     </>}
+    {choosingStaples && <StapleDialog staples={p.staples} connected={p.canSearch} onStaples={p.onStaples}
+      onFind={p.onFindStaples} onClose={()=>setChoosingStaples(false)}/>}
   </section>;
 }

@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AppleError, type MusicPlayer, type QueueItem, type Song } from "../lib/music";
 import { onModelLoading } from "../lib/embeddings";
 import { usingDownloads } from "../lib/downloads";
-import { catalogPool, pickHistory, picks, replayTrack, requestPick, skipFeedback, smartStep, surprise, tasteMark, type Feedback } from "../lib/curator";
+import { catalogPool, pickHistory, picks, replayTrack, requestPick, skipFeedback, smartStep, stapleDirection, stapleLimit, surprise, tasteMark, type Feedback } from "../lib/curator";
 import OutputDialog from "./output-dialog";
 import { usePlaylistOutput } from "./use-playlist-output";
 import WritingDrawer from "./writing-drawer";
@@ -40,6 +40,10 @@ class Unplayable extends Error {}
 const unresolved = /could not be resolved|unavailable|not available/i;
 // Songs in a row skipped as unplayable before giving up.
 const maxSkips = 3;
+/** Staple songs join the session's pool, so they can play too. */
+function withStaples(pool: Song[], staples: Song[]) {
+  return [...new Map([...pool, ...staples].map(song => [songKey(song), song])).values()];
+}
 const defaultCatalogSetup: CatalogSetup = {enabled:false, direction:""};
 // A session without a name is named after its direction.
 function defaultTitle(direction: string) {
@@ -73,6 +77,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   }, []);
   // What the listener typed in Session name; an empty name falls back to the direction.
   const [name, setName] = useState("");
+  const [staples, setStaples] = useState<Song[]>([]);
   const [sessionDialog, setSessionDialog] = useState<{mode:"delete"; item:SavedSession}>();
   const [sources, setSources] = useState<Resource[]>([]);
   const [scope, setScope] = useState("library");
@@ -127,7 +132,8 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   const calledFor = useRef("");
   function stopFill() { filling.current?.abort(); filling.current = null; }
   /** What Up next was chosen from: direction, settings and explicit feedback. */
-  const basisOf = (value: Session) => JSON.stringify([value.prompt, live.current.settings, tasteMark(value.feedback, live.current.starred)]);
+  const basisOf = (value: Session) => JSON.stringify([value.prompt, live.current.settings, tasteMark(value.feedback, live.current.starred),
+    (value.staples ?? []).map(songKey)]);
 
   useEffect(() => {
     function syncFullscreen() {
@@ -338,7 +344,8 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
    */
   async function choose(base: Session, signal: AbortSignal, {allowCall, fromPool = false}: {allowCall: boolean; fromPool?: boolean}) {
     const {settings, starred, catalog} = live.current;
-    const step = await smartStep({prompt:base.prompt, pool:base.pool, seen:base.seen, history:base.feedback, starred, settings,
+    const staples = base.staples ?? [];
+    const step = await smartStep({prompt:base.prompt, staples, pool:base.pool, seen:base.seen, history:base.feedback, starred, settings,
       memory:base.smart, allowCall, expand:catalog, access, signal});
     signal.throwIfAborted();
     if (step.called && base.current) calledFor.current = songKey(base.current);
@@ -354,8 +361,8 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     // Songs that play before this pick (a request, then queued songs) count toward the variety limits.
     const ahead = [...(base.upNext?.request ? [base.upNext.song] : []), ...base.manual].map(song => ({song, queued:true}));
     const played = [...feedback, ...ahead];
-    const discover = () => surprise(pool, seen, instructions, played, base.queue, access, signal, settings, starred, false, memory);
-    const fresh = () => picks(pool, seen, instructions, played, signal, settings, starred, pool, false, memory);
+    const discover = () => surprise(pool, seen, instructions, played, base.queue, access, signal, settings, starred, false, memory, staples);
+    const fresh = () => picks(pool, seen, instructions, played, signal, settings, starred, pool, false, memory, 3, staples);
     const playOutside = !repeat && replay < 1 && dueShare(outside, shares.filter(item => !item.replay).map(item => item.outside));
     let ranked: Awaited<ReturnType<typeof picks>> = [];
     type Candidate = {song: Song; vibe?: string; relaxed?: boolean} | undefined;
@@ -549,8 +556,8 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   }, [finished, busy, outputPicker, queueOpen, editor, requestOpen, sessionDialog]);
 
   async function configuredPool(signal: AbortSignal, plan?: SmartPlan) {
-    if (!catalogSetup.enabled) return sessionPool(sources, access, signal);
-    const pool = await catalogPool(selectedDirection, access, signal, plan);
+    if (!catalogSetup.enabled) return withStaples(await sessionPool(sources, access, signal), staples);
+    const pool = withStaples(await catalogPool(selectedDirection, access, signal, plan, staples), staples);
     if (!pool.length) throw Error(usingDownloads() ? "No downloaded songs were found on this device." :
       "No Apple Music songs matched your direction. Try a genre, artist, or song name.");
     return pool;
@@ -568,14 +575,14 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     void run(status, async signal => {
       // Smart mode plans a new direction once (one Claude call, or none when cached). The first
       // song is then chosen locally from the plan; Claude next rates songs while it plays.
-      const planned = !!cachedPlan(selectedDirection);
-      const plan = usingDownloads() ? undefined : await smartPlan(selectedDirection, signal);
+      const planned = !!cachedPlan(stapleDirection(selectedDirection, staples));
+      const plan = usingDownloads() ? undefined : await smartPlan(stapleDirection(selectedDirection, staples), signal);
       const pool = await configuredPool(signal, plan);
       if (!pool.length && settings.outside < 1) {
         throw Error(usingDownloads() ? "None of these sources' songs are downloaded. Choose another source or reconnect to the internet." :
           "These sources contain no songs. Choose another source.");
       }
-      const choice = await choose({pool, prompt:selectedDirection, seen:new Set(), feedback:[], queue:[], manual:[]},
+      const choice = await choose({pool, prompt:selectedDirection, staples, seen:new Set(), feedback:[], queue:[], manual:[]},
         signal, {allowCall:false, fromPool:catalogSetup.enabled});
       const next = choice.pick ? toCurrent(choice.session, choice.pick, choice.ranked) : {...choice.session, current:undefined, queue:[]};
       await switchTrack(next, signal, false);
@@ -595,15 +602,15 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     if (!session) return;
     stopFill();
     void run("Refreshing session…", async signal => {
-      const planned = !!cachedPlan(selectedDirection);
-      const plan = usingDownloads() ? undefined : await smartPlan(selectedDirection, signal);
+      const planned = !!cachedPlan(stapleDirection(selectedDirection, staples));
+      const plan = usingDownloads() ? undefined : await smartPlan(stapleDirection(selectedDirection, staples), signal);
       if (plan && !planned && session.current) calledFor.current = songKey(session.current);
       const pool = await configuredPool(signal, plan);
       if (!pool.length) throw Error("These sources contain no songs. Choose another source.");
       signal.throwIfAborted();
       // A request keeps its place; an automatic Up next is chosen again from the refreshed session.
       const now = latest.current ?? session;
-      commit({...now, pool, prompt:selectedDirection, queue:[], upNext:now.upNext?.request ? now.upNext : undefined});
+      commit({...now, pool, prompt:selectedDirection, staples, queue:[], upNext:now.upNext?.request ? now.upNext : undefined});
       if (!session.current) await advance(undefined, signal);
       else setMessage("Session refreshed.");
     });
@@ -671,6 +678,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     await switchTrack(undefined, signal, false);
     setFullscreen(undefined);
     setName("");
+    setStaples([]);
     setRequestDraft("");
     setSessionDialog(undefined);
     savedId.current = undefined;
@@ -716,6 +724,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
       setTerm(snapshot.term);
       setResults([]);
       setPrompt(snapshot.prompt);
+      setStaples(snapshot.session.staples ?? []);
       const catalog = snapshot.catalogSetup;
       const restoredCatalog = catalog ? {enabled:catalog.enabled, direction:catalog.direction.trim() || catalog.selection?.query || ""} : defaultCatalogSetup;
       setCatalogSetup(restoredCatalog);
@@ -811,6 +820,43 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     <Icon name="chevron" size={13}/>
   </button>;
   const inSession = screen === "session";
+  /** Staple songs change at once, like the settings: in a session, the next pick already follows them. */
+  function changeStaples(next: Song[]) {
+    const list = next.slice(0, stapleLimit);
+    setStaples(list);
+    const now = latest.current;
+    if (inSession && now) commit({...now, staples:list, pool:withStaples(now.pool, list)});
+  }
+  async function findStaples(query: string, signal: AbortSignal) {
+    const found = await searchSources(["songs"], query, true, access, signal);
+    return (found as Song[]).filter(item => item.type === "songs" || item.type === "library-songs").slice(0, 8);
+  }
+  function togglePlay() {
+    const track = session?.current;
+    if (!track || !player || busy) return;
+    void run("Updating playback…", async signal=>{
+      if (playing) { await player.pause(); setPlaying(false); }
+      else await startTrack(track, signal);
+    });
+  }
+  const spaceToggles = useRef(togglePlay);
+  spaceToggles.current = togglePlay;
+  // The space bar plays and pauses, except while typing, in an open dialog, or on a control
+  // reached with the keyboard (where Space keeps its usual meaning).
+  useEffect(() => {
+    if (!inSession) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.code !== "Space" || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+      if (document.querySelector("dialog[open]")) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return;
+      if (target?.closest("button, a, [role=button], summary") && target.matches(":focus-visible")) return;
+      event.preventDefault();
+      spaceToggles.current();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [inSession]);
   function backToMenu() {
     setMessage("");
     setScreen("menu");
@@ -824,6 +870,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   const configuration = <ConfigurationPanel mode={inSession ? "session" : "new"} sources={sources} catalogSetup={catalogSetup} varietyNotes={varietyNotes}
     prompt={catalogSetup.enabled ? catalogSetup.direction : prompt} settings={settings}
     name={name} namePlaceholder={defaultTitle(session?.prompt ?? selectedDirection)} onName={setName}
+    staples={staples} onStaples={changeStaples} onFindStaples={findStaples} canSearch={!!access}
     busy={disabled} ready={ready}
     onSources={()=>{setMessage(""); setSourcePicker(true);}}
     onSourceMode={enabled=>setCatalogSetup(previous=>({...previous, enabled}))}
@@ -866,13 +913,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
         initialPosition={resumePosition.current} hasPrevious={hasPrevious} added={playlist.alreadyAdded} adding={playlist.adding || playlist.loadingPicker} rating={rating}
         starred={!!track && starred.has(recordingKey(track))} onStar={()=>{if (track) toggleStar(track);}}
         onPrevious={previous} onSeek={seconds=>void run("Seeking…",async()=>{await player?.seekToTime(seconds);})}
-        onPlay={()=>{
-          if (!track || !player) return;
-          void run("Updating playback…", async signal=>{
-            if (playing) { await player.pause(); setPlaying(false); }
-            else await startTrack(track, signal);
-          });
-        }}
+        onPlay={togglePlay}
         onNext={()=>{
           if (!player) return;
           const listen = track && loaded.current === songKey(track) ? skipFeedback(player.currentPlaybackTime,player.currentPlaybackDuration) : "skipped";

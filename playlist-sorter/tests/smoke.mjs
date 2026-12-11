@@ -759,6 +759,19 @@ try {
   await button("Skip").click();
   await page.getByText(/or the songs before it\. Check your connection, then press Skip\./).waitFor();
   await page.evaluate(() => { window.failLoads = 0; });
+  // The space bar pauses and plays, even right after clicking a button, but not while typing.
+  await button("Skip").click();
+  await skipReady();
+  await page.waitForFunction(() => window.playingSong === true);
+  await page.keyboard.press("Space");
+  await page.waitForFunction(() => window.playingSong === false);
+  await page.keyboard.press("Space");
+  await page.waitForFunction(() => window.playingSong === true);
+  await nextRequest.focus();
+  await page.keyboard.press("Space");
+  assert.equal(await nextRequest.inputValue(), " ");
+  assert.equal(await page.evaluate(() => window.playingSong), true);
+  await nextRequest.fill("");
   // A request overrides a pool-only session and finds a song that exists only in the catalog.
   await nextRequest.fill("Play Song 77");
   await button("Request next song").click();
@@ -808,7 +821,36 @@ try {
   assert.equal(await button("No source").getAttribute("aria-pressed"), "true");
   assert.equal(await direction.inputValue(), "Ambient synth for studying");
   await direction.fill("More ambient synth");
+  // Staple songs: chosen in a dialog, they join the pool at once and save with the session.
+  const stapleKey = button("Choose staple songs");
+  assert.equal(await stapleKey.textContent(), "Choose songs");
+  await stapleKey.click();
+  const stapleView = page.getByRole("dialog", {name:"Staple songs"});
+  await stapleView.getByText("None yet. Search for a song below.").waitFor();
+  await stapleView.getByLabel("Find a song").fill("Song 77");
+  await stapleView.getByRole("button", {name:"Search", exact:true}).click();
+  await stapleView.getByRole("button", {name:"Choose Song 77"}).click();
+  await stapleView.getByRole("button", {name:"Chosen: Song 77"}).waitFor();
+  assert.equal(await stapleView.getByRole("button", {name:"Chosen: Song 77"}).isDisabled(), true);
+  await stapleView.getByText("Chosen · 1 of 5").waitFor();
+  assert.equal(await page.evaluate(() => document.querySelector("dialog[open]") !== null), true);
+  await stapleView.getByRole("button", {name:"Done", exact:true}).click();
+  assert.equal(await stapleKey.textContent(), "Song 77");
+  await page.getByText("4 songs in pool", {exact:true}).waitFor();
   await leaveSession();
+  await button("Load Session").click();
+  await page.getByRole("list", {name:"Saved sessions"}).getByRole("button", {name:/^Ambient synth for studying/}).click();
+  await stapleKey.waitFor();
+  assert.equal(await stapleKey.textContent(), "Song 77");
+  await stapleKey.click();
+  await stapleView.getByRole("button", {name:"Remove Song 77 from staple songs"}).click();
+  await stapleView.getByText("None yet. Search for a song below.").waitFor();
+  await stapleView.getByRole("button", {name:"Done", exact:true}).click();
+  assert.equal(await stapleKey.textContent(), "Choose songs");
+  await leaveSession();
+  await openNew();
+  assert.equal(await stapleKey.textContent(), "Choose songs", "a new session starts without staples");
+  await button("Back to menu").click();
 
   // Smart mode with Up next. A new direction makes one plan call. Up next is chosen after 15 seconds
   // of play, at most one Claude call per song: ratings, notes and sliders never call, skips within

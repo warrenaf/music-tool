@@ -14,7 +14,7 @@ export type SearchMode = "catalog" | "library" | "smart";
 export type QueueEntry = {song: Song; kind: "request" | "added" | "chosen"};
 
 /** A small cover, with a music note when the song has no artwork or it fails to load. */
-function Cover({song}: {song: Song}) {
+export function Cover({song}: {song: Song}) {
   const url = song.attributes.artwork?.url.replace("{w}", "96").replace("{h}", "96");
   return <span className="queue-cover" aria-hidden="true"><Icon name="music" size={14}/>
     {url?.startsWith("https://") && <img src={url} width={40} height={40} alt="" loading="lazy" onError={event => {event.currentTarget.hidden = true;}}/>}

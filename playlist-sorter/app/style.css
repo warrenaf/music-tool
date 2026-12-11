@@ -67,7 +67,7 @@ main {height:100dvh;min-height:420px;display:flex;flex-direction:column}
 .session-title span {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .micro,.state,.footer-mark {font-family:var(--mono);font-size:10px;font-weight:520;letter-spacing:.12em;text-transform:uppercase}
 h1 {font-size:clamp(28px,2.8vw,44px);line-height:1.13;letter-spacing:-.055em}
-.track-copy h3,.track-copy p,.source-select span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.track-copy h3,.track-copy p,.source-select span,.staple-select span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .workspace-actions {display:flex;align-items:center;flex:none;gap:10px}
 .workspace-actions>button {flex:none}
 .mobile-connection {display:none}
@@ -137,10 +137,10 @@ h2 {font-size:clamp(16px,1.22vw,20px);letter-spacing:-.035em}
 .queue-why {font-style:italic}
 .direction-field {grid-template-rows:auto minmax(0,1fr)}
 .direction-field textarea {height:100%;min-height:0}
-.source-select,textarea,input[type=search],.config-fields input[type=text],select {min-width:0;width:100%;border:1px solid var(--rim);background:var(--well);border-radius:var(--key-radius);font:13px/1.5 var(--sans)}
-.source-select {justify-content:flex-start;min-height:38px;gap:9px;font-weight:450}
-.source-select svg {color:#91b9d7}
-.source-select svg:last-child {margin-left:auto}
+.source-select,.staple-select,textarea,input[type=search],.config-fields input[type=text],select {min-width:0;width:100%;border:1px solid var(--rim);background:var(--well);border-radius:var(--key-radius);font:13px/1.5 var(--sans)}
+.source-select,.staple-select {justify-content:flex-start;min-height:38px;gap:9px;font-weight:450}
+.source-select svg,.staple-select svg {color:#91b9d7}
+.source-select svg:last-child,.staple-select svg:last-child {margin-left:auto}
 textarea,input[type=search],.config-fields input[type=text],select {padding:9px 11px}
 textarea {resize:none;height:clamp(50px,7.5vh,78px)}
 textarea::placeholder,input::placeholder {color:var(--dim)}
@@ -387,3 +387,8 @@ footer>span {display:flex;align-items:center;gap:8px;min-width:0;overflow-wrap:a
   background:#0b1a2deb;color:var(--muted);overflow-wrap:anywhere;pointer-events:none;
 }
 .workspace[data-player-fullscreen=true] > footer[data-message=false] {opacity:0}
+.staple-list {list-style:none;padding:0;margin:0 0 6px;display:grid;gap:6px}
+.staple-list li {display:flex;align-items:center;gap:9px}
+.staple-result {width:100%;display:flex;align-items:center;justify-content:flex-start;gap:9px;text-align:left}
+.config-pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:inherit}
+.staple-select span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

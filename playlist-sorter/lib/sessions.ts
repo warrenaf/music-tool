@@ -17,6 +17,8 @@ export type Session = {
   upNext?: UpNext;
   /** Rules and ratings from Smart mode, used by the local engine. */
   smart?: SmartMemory;
+  /** Songs the listener chose to build the session's sound around (see stapleDirection in lib/curator). */
+  staples?: Song[];
   mystery?: boolean;
   variability?: number;
 };
