@@ -336,8 +336,9 @@ footer>span {display:flex;align-items:center;gap:8px;min-width:0;overflow-wrap:a
 .recommendation-bar input:hover:not(:disabled) {border-color:#9edbff91;box-shadow:inset 1px 0 #d0f0ff3b,0 0 14px var(--glow)}
 .recommendation-bar input:disabled {cursor:default}
 .variety-notes {margin:0;padding:0 var(--pad) var(--space);list-style:none;display:grid;gap:4px;color:var(--accent);font-size:11px}
-.smart-mode {display:flex;align-items:center;gap:12px;padding:0 var(--pad) var(--space);color:var(--muted);font-size:12px}
-.smart-mode button {flex:none}
+.smart-mode {display:grid;gap:4px;padding:0 var(--pad) var(--space);color:var(--muted);font-size:11px;line-height:1.35}
+.mode-keys {display:flex;gap:8px}
+.mode-keys button {flex:none;min-height:30px;padding-block:4px}
 .smart-mode button[aria-pressed=true] {border-color:#5483a5;background:#20415c;color:var(--accent)}
 .recommendation-bar input::-webkit-slider-thumb {
   appearance:none;width:calc(100% - 6px);height:7px;border-radius:3px;border:1px solid #c6ecff;
@@ -392,3 +393,4 @@ footer>span {display:flex;align-items:center;gap:8px;min-width:0;overflow-wrap:a
 .staple-result {width:100%;display:flex;align-items:center;justify-content:flex-start;gap:9px;text-align:left}
 .config-pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:inherit}
 .staple-select span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.recommendation-bars[data-locked=true] .recommendation-bar {opacity:.4;filter:saturate(.3)}

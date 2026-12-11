@@ -851,6 +851,39 @@ try {
   await openNew();
   assert.equal(await stapleKey.textContent(), "Choose songs", "a new session starts without staples");
   await button("Back to menu").click();
+  // Shuffle starred plays only starred songs, needs no sources or direction, and makes no smart calls.
+  await openNew();
+  await button("Settings").click();
+  const shuffleKey = button("Shuffle starred");
+  assert.equal(await shuffleKey.getAttribute("aria-pressed"), "false");
+  await shuffleKey.click();
+  await page.getByText(/^Shuffling your \d+ starred songs?\. The other settings are locked until you turn it off\.$/).waitFor();
+  // The sliders and Smart recommendations are locked while shuffling.
+  for (const name of ["Artist Variability", "Genre Variability", "Energy", "Outside the pool", "Replay frequency"]) {
+    assert.equal(await page.getByRole("slider", {name}).isDisabled(), true, name + " is locked");
+  }
+  assert.equal(await button("Smart recommendations").isDisabled(), true);
+  assert.equal(await button("Smart recommendations").getAttribute("aria-pressed"), "false");
+  await button("Direction").click();
+  await button("My pool").click();
+  await page.getByLabel("What do you want to hear?").fill("");
+  assert.equal(await page.getByLabel("Session name").getAttribute("placeholder"), "Shuffle starred");
+  await button("Create new session").click();
+  await playback.waitFor();
+  for (let i = 0; i < 3; i++) {
+    await button("Star track").waitFor();
+    assert.equal(await button("Star track").getAttribute("aria-pressed"), "true", "only starred songs play");
+    await button("Skip").click();
+    await page.waitForFunction(() => !document.querySelector("button[aria-label=Skip]")?.disabled);
+  }
+  await button("Settings").click();
+  assert.equal(await shuffleKey.getAttribute("aria-pressed"), "true");
+  await shuffleKey.click();
+  assert.equal(await shuffleKey.getAttribute("aria-pressed"), "false");
+  assert.equal(await page.getByRole("slider", {name:"Energy"}).isDisabled(), false, "turning it off unlocks the settings");
+  assert.equal(await button("Smart recommendations").isDisabled(), false);
+  assert.equal(await button("Smart recommendations").getAttribute("aria-pressed"), "true");
+  await leaveSession();
 
   // Smart mode with Up next. A new direction makes one plan call. Up next is chosen after 15 seconds
   // of play, at most one Claude call per song: ratings, notes and sliders never call, skips within

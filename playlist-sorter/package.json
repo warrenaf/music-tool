@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start --hostname 127.0.0.1",
     "check": "next typegen && tsc --noEmit",
-    "test": "node tests/smoke.mjs && node tests/token-service.mjs && node tests/smart-service.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/smart-rules.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/variety.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/queue.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/versions.mjs",
+    "test": "node tests/smoke.mjs && node tests/token-service.mjs && node tests/smart-service.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/smart-rules.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/variety.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/queue.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/versions.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/shuffle.mjs",
     "tauri": "tauri",
     "native:dev": "vite",
     "native:build": "vite build",

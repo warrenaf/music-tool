@@ -15,12 +15,27 @@ function detail(status: SmartStatus) {
   return "On.";
 }
 
-export function SmartToggle({disabled}: {disabled?: boolean}) {
+export const shuffleHint = "Plays only the songs you’ve starred, shuffled. Each one plays once before any plays again. The other settings and Smart recommendations are locked while it’s on, and your direction and staple songs are set aside. It uses no smart picks.";
+
+/**
+ * The play modes: Smart recommendations and Shuffle starred, side by side, with one status line.
+ * While shuffling, the line describes the shuffle, since Smart recommendations are paused.
+ */
+export function ModeToggles({disabled, shuffle, starredCount, onShuffle}: {
+  disabled?: boolean; shuffle: boolean; starredCount: number; onShuffle: (on: boolean) => void;
+}) {
   const status = useSmartStatus();
   useEffect(() => { void refreshSmartStatus(); }, []);
-  return <div className="smart-mode" title={smartHint}>
-    <button type="button" aria-pressed={status.enabled} disabled={disabled}
-      onClick={() => setSmartEnabled(!status.enabled)}>Smart recommendations</button>
-    <span aria-live="polite">{detail(status)}</span>
+  const line = !shuffle ? detail(status) : starredCount
+    ? `Shuffling your ${starredCount} starred ${starredCount === 1 ? "song" : "songs"}. The other settings are locked until you turn it off.`
+    : "Shuffle starred is on, but you haven’t starred any songs yet. The other settings are locked until you turn it off.";
+  return <div className="smart-mode">
+    <div className="mode-keys">
+      <button type="button" title={shuffle ? "Locked while Shuffle starred is on" : smartHint} aria-pressed={status.enabled && !shuffle} disabled={disabled || shuffle}
+        onClick={() => setSmartEnabled(!status.enabled)}>Smart recommendations</button>
+      <button type="button" title={shuffleHint} aria-pressed={shuffle} disabled={disabled}
+        onClick={() => onShuffle(!shuffle)}>Shuffle starred</button>
+    </div>
+    <span aria-live="polite">{line}</span>
   </div>;
 }

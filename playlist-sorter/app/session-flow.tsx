@@ -71,6 +71,7 @@ export const guideTopics: Topic[] = [
     {title:"Your direction comes first", text:"When your direction asks for one artist, repeats or a genre, it overrides the matching limit, and Settings says so. Smart recommendations and ratings only choose among songs inside the limits, so they never override a setting."},
     {title:"Energy", text:"Energy sets how calm or intense songs are. 0 aims for the calmest songs on offer, 1 for the most intense, and 0.5 explores the whole range. With Smart recommendations on, Claude judges each song’s energy."},
     {title:"Outside the pool and replays", text:"Outside the pool sets the share of picks from beyond your sources, and Replay frequency the share that replays songs you starred or rated highly. At 0.5, every other pick is one of them. Replays wait at least 8 songs."},
+    {title:"Shuffle starred", text:"Turn on Shuffle starred, next to Smart recommendations in Configuration → Settings, to play only the songs you’ve starred, shuffled. Each one plays once before any repeats. It uses no smart picks, and the sliders and Smart recommendations are locked while it’s on. You can start a session with only Shuffle starred on, without sources or a direction, and turn it off at any time to go back to recommendations."},
     {title:"When changes apply", text:"Changes apply from the next pick. The song already chosen as Up next stays until you open Queue and choose Refresh. The info button in Settings explains each setting."},
   ]},
   {title:"Playing and rating", summary:"Skips, ratings, notes and stars.", steps:[

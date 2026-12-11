@@ -27,8 +27,12 @@ import { findSuggestions, searchSources, sessionPool, recordingKey, songKey, typ
 import { defaultSettings } from "../lib/recommendation-settings";
 import { cachedPlan, onSmartStatus, smartPlan, smartSearch } from "../lib/smart";
 import type { SmartPlan } from "../lib/smart-rules";
+import { shufflePick } from "../lib/shuffle";
 
 const starsKey = "sleevenote:stars";
+// The starred songs themselves, by recording, so Shuffle starred can play them. Stars saved before
+// this existed are looked up in Apple Music the first time they're needed.
+const starSongsKey = "sleevenote:star-songs";
 // Songs handed to the native player after the current one (Up next, queued songs, then local
 // picks), so playback continues for about an hour while iOS has the app suspended.
 const nativeAhead = 15;
@@ -50,6 +54,8 @@ function defaultTitle(direction: string) {
   const text = direction.replace(/\s+/g, " ").trim();
   return !text ? "Untitled session" : text.length > 60 ? `${text.slice(0, 59).trimEnd()}…` : text;
 }
+// A shuffle of starred songs with no direction is named for what it plays.
+const autoTitle = (direction: string, shuffle?: boolean) => shuffle && !direction.trim() ? "Shuffle starred" : defaultTitle(direction);
 
 export default function Curator({player, access, onAuthorizationError, onDisconnect, connectionNotice, connectionBusy, nativeConnection, connection}: {
   connection: ReactNode;
@@ -73,8 +79,21 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     try {
       const stored: unknown = JSON.parse(preferences.getItem(starsKey) ?? "[]");
       if (Array.isArray(stored)) setStarred(new Set(stored.filter(key => typeof key === "string")));
+      const songs: unknown = JSON.parse(preferences.getItem(starSongsKey) ?? "{}");
+      if (songs && typeof songs === "object") setStarSongs(songs as Record<string, Song>);
     } catch { /* Keep favorites available in memory. */ }
   }, []);
+  const [starSongs, setStarSongs] = useState<Record<string, Song>>({});
+  function keepStarSongs(next: Record<string, Song>) {
+    setStarSongs(next);
+    live.current.starSongs = next;
+    try { preferences.setItem(starSongsKey, JSON.stringify(next)); }
+    catch { /* Keep them in memory if browser storage is unavailable. */ }
+  }
+  // Shuffle starred before a session starts; during one it's part of the session.
+  const [shuffleDraft, setShuffleDraft] = useState(false);
+  // Songs Apple Music couldn't play in this session, so shuffling doesn't return to them.
+  const unplayable = useRef(new Set<string>());
   // What the listener typed in Session name; an empty name falls back to the direction.
   const [name, setName] = useState("");
   const [staples, setStaples] = useState<Song[]>([]);
@@ -123,8 +142,8 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   function commit(next?: Session) { latest.current = next; setSession(next); }
   const skips = useRef(0);
   // Background work reads the latest settings and stars, not the ones from when it started.
-  const live = useRef({settings, starred, catalog:catalogSetup.enabled});
-  live.current = {settings, starred, catalog:catalogSetup.enabled};
+  const live = useRef({settings, starred, starSongs, catalog:catalogSetup.enabled});
+  live.current = {settings, starred, starSongs, catalog:catalogSetup.enabled};
   // Up next is chosen in the background. calledFor remembers the song during which Smart mode
   // last called Claude, so automatic work makes at most one call per song.
   const filling = useRef<AbortController | null>(null);
@@ -133,7 +152,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   function stopFill() { filling.current?.abort(); filling.current = null; }
   /** What Up next was chosen from: direction, settings and explicit feedback. */
   const basisOf = (value: Session) => JSON.stringify([value.prompt, live.current.settings, tasteMark(value.feedback, live.current.starred),
-    (value.staples ?? []).map(songKey)]);
+    (value.staples ?? []).map(songKey), !!value.shuffle]);
 
   useEffect(() => {
     function syncFullscreen() {
@@ -255,6 +274,7 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     const now = latest.current;
     if (!now) return;
     const key = songKey(song);
+    unplayable.current.add(key);
     const last = now.feedback.at(-1);
     commit({...now, pool:now.pool.filter(item => songKey(item) !== key), seen:new Set(now.seen).add(key),
       feedback:last && songKey(last.song) === key ? now.feedback.slice(0, -1) : now.feedback});
@@ -344,6 +364,13 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
    */
   async function choose(base: Session, signal: AbortSignal, {allowCall, fromPool = false}: {allowCall: boolean; fromPool?: boolean}) {
     const {settings, starred, catalog} = live.current;
+    if (base.shuffle) {
+      // Starred songs only, shuffled: no Claude calls, and the other settings don't apply.
+      const ahead = [...(base.upNext?.request ? [base.upNext.song] : []), ...base.manual].map(song => ({song}));
+      const song = shufflePick(starredSongs().filter(item => !unplayable.current.has(songKey(item))),
+        [...base.feedback, ...ahead], recordingKey);
+      return {session:base, pick:song && {song}, ranked:[] as Song[]};
+    }
     const staples = base.staples ?? [];
     const step = await smartStep({prompt:base.prompt, staples, pool:base.pool, seen:base.seen, history:base.feedback, starred, settings,
       memory:base.smart, allowCall, expand:catalog, access, signal});
@@ -535,7 +562,9 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   }
 
   function showRecommendationStatus() {
-    if (settings.replay === 1) setMessage("No starred tracks are eligible to replay. Adjust your session settings.");
+    if (latest.current?.shuffle) setMessage(live.current.starred.size ? "None of your starred songs can be played right now."
+      : "You haven’t starred any songs yet. Star songs in Player, or turn off Shuffle starred.");
+    else if (settings.replay === 1) setMessage("No starred tracks are eligible to replay. Adjust your session settings.");
     else if (settings.outside === 1) setMessage("No new tracks were found outside the pool.");
     else setMessage("No new tracks are available. Adjust your session settings or refresh your source pool.");
   }
@@ -564,25 +593,45 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   }
 
   function start() {
-    if (!access || (!catalogSetup.enabled && !sources.length) || !selectedDirection) {
+    const shuffle = shuffleDraft;
+    const configured = (catalogSetup.enabled || !!sources.length) && !!selectedDirection;
+    if (!access || (!shuffle && !configured)) {
       setMessage(!access ? "Connect music before creating a session." :
         !catalogSetup.enabled && !sources.length ? "Select a music source or choose No source." :
           "Enter a listening direction before creating a session.");
       return;
     }
-    const status = usingDownloads() ? "Choosing from your downloaded music…" :
+    if (shuffle && !starred.size) {
+      setMessage("You haven’t starred any songs yet. Star songs in Player, or turn off Shuffle starred.");
+      return;
+    }
+    const status = shuffle ? "Shuffling your starred songs…" : usingDownloads() ? "Choosing from your downloaded music…" :
       catalogSetup.enabled ? "Searching Apple Music and choosing tracks…" : "Building your pool and choosing tracks…";
     void run(status, async signal => {
-      // Smart mode plans a new direction once (one Claude call, or none when cached). The first
-      // song is then chosen locally from the plan; Claude next rates songs while it plays.
-      const planned = !!cachedPlan(stapleDirection(selectedDirection, staples));
-      const plan = usingDownloads() ? undefined : await smartPlan(stapleDirection(selectedDirection, staples), signal);
-      const pool = await configuredPool(signal, plan);
-      if (!pool.length && settings.outside < 1) {
-        throw Error(usingDownloads() ? "None of these sources' songs are downloaded. Choose another source or reconnect to the internet." :
-          "These sources contain no songs. Choose another source.");
+      unplayable.current.clear();
+      let pool: Song[];
+      let plan: SmartPlan | undefined;
+      let planned = false;
+      if (shuffle) {
+        // Shuffle starred needs no plan. A pool is still built when sources and a direction are
+        // set, so turning Shuffle starred off later carries on from them.
+        await resolveStarred(signal);
+        pool = configured ? await configuredPool(signal).catch(error => {
+          if (signal.aborted) throw error;
+          return starredSongs();
+        }) : starredSongs();
+      } else {
+        // Smart mode plans a new direction once (one Claude call, or none when cached). The first
+        // song is then chosen locally from the plan; Claude next rates songs while it plays.
+        planned = !!cachedPlan(stapleDirection(selectedDirection, staples));
+        plan = usingDownloads() ? undefined : await smartPlan(stapleDirection(selectedDirection, staples), signal);
+        pool = await configuredPool(signal, plan);
+        if (!pool.length && settings.outside < 1) {
+          throw Error(usingDownloads() ? "None of these sources' songs are downloaded. Choose another source or reconnect to the internet." :
+            "These sources contain no songs. Choose another source.");
+        }
       }
-      const choice = await choose({pool, prompt:selectedDirection, staples, seen:new Set(), feedback:[], queue:[], manual:[]},
+      const choice = await choose({pool, prompt:selectedDirection, staples, shuffle, seen:new Set(), feedback:[], queue:[], manual:[]},
         signal, {allowCall:false, fromPool:catalogSetup.enabled});
       const next = choice.pick ? toCurrent(choice.session, choice.pick, choice.ranked) : {...choice.session, current:undefined, queue:[]};
       await switchTrack(next, signal, false);
@@ -620,7 +669,8 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   // keep the playback position), when the app is hidden, and on Exit. Saves run one at a time.
   const saving = useRef(Promise.resolve());
   const saveFailed = useRef(false);
-  const sessionTitle = name.trim() || defaultTitle(session?.prompt ?? selectedDirection);
+  const shuffleOn = session ? !!session.shuffle : shuffleDraft;
+  const sessionTitle = name.trim() || autoTitle(session?.prompt ?? selectedDirection, shuffleOn);
   function unchanged() {
     const saved = lastSaved.current;
     return !!saved && saved.session === session && saved.sources === sources && saved.prompt === prompt
@@ -729,7 +779,9 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
       const restoredCatalog = catalog ? {enabled:catalog.enabled, direction:catalog.direction.trim() || catalog.selection?.query || ""} : defaultCatalogSetup;
       setCatalogSetup(restoredCatalog);
       setRequestDraft(snapshot.session.upNext?.request ?? snapshot.session.nextRequest ?? "");
-      setName(title === defaultTitle(snapshot.prompt) ? "" : title);
+      setName(title === autoTitle(snapshot.prompt, snapshot.session.shuffle) ? "" : title);
+      setShuffleDraft(!!snapshot.session.shuffle);
+      unplayable.current.clear();
       savedTitle.current = title;
       const prior = snapshot.settings;
       const legacyVariability = prior?.variability ?? (snapshot.draftVariability ?? snapshot.session.variability ?? 50) / 100;
@@ -760,11 +812,46 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     if (change.note) setMessage("Feedback submitted.");
   }
 
+  /** The starred songs that can be played, newest star last. */
+  function starredSongs() {
+    const {starred, starSongs} = live.current;
+    return [...starred].flatMap(key => starSongs[key] ? [starSongs[key]] : []);
+  }
+  /**
+   * Finds the songs for stars saved before songs were kept with them: first among songs this
+   * session already has, then in Apple Music by title and artist.
+   */
+  async function resolveStarred(signal: AbortSignal) {
+    const {starred, starSongs} = live.current;
+    const missing = [...starred].filter(key => !starSongs[key]);
+    if (!missing.length) return;
+    const next = {...starSongs};
+    const known = latest.current ? [...latest.current.pool, ...latest.current.feedback.map(item => item.song)] : [];
+    for (const song of known) {
+      const key = recordingKey(song);
+      if (missing.includes(key) && !next[key]) next[key] = song;
+    }
+    const remaining = missing.filter(key => !next[key]);
+    for (let i = 0; i < remaining.length; i += 4) {
+      await Promise.all(remaining.slice(i, i + 4).map(async key => {
+        const [artist, title] = key.split("\n");
+        try {
+          const found = await searchSources(["songs"], title + " " + artist, true, access, signal) as Song[];
+          const match = found.find(item => recordingKey(item) === key);
+          if (match) next[key] = match;
+        } catch (error) { if (signal.aborted) throw error; }
+      }));
+    }
+    keepStarSongs(next);
+  }
+
   function toggleStar(track: Song) {
     const key = recordingKey(track);
     const next = new Set(starred);
-    if (next.has(key)) next.delete(key);
-    else next.add(key);
+    const songs = {...starSongs};
+    if (next.has(key)) { next.delete(key); delete songs[key]; }
+    else { next.add(key); songs[key] = track; }
+    keepStarSongs(songs);
     setStarred(next);
     try { preferences.setItem(starsKey, JSON.stringify([...next])); }
     catch { /* Keep the selection in memory if browser storage is unavailable. */ }
@@ -820,6 +907,20 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     <Icon name="chevron" size={13}/>
   </button>;
   const inSession = screen === "session";
+  /**
+   * Shuffle starred applies from the next song: an automatic Up next chosen the other way is
+   * dropped, while a request and songs the listener added stay.
+   */
+  function changeShuffle(on: boolean) {
+    setShuffleDraft(on);
+    const now = latest.current;
+    if (!inSession || !now) return;
+    stopFill();
+    commit({...now, shuffle:on, upNext:now.upNext?.request ? now.upNext : undefined});
+    if (!on) return;
+    if (!starred.size) setMessage("You haven’t starred any songs yet. Star songs in Player, or turn off Shuffle starred.");
+    else void run("Finding your starred songs…", signal => resolveStarred(signal));
+  }
   /** Staple songs change at once, like the settings: in a session, the next pick already follows them. */
   function changeStaples(next: Song[]) {
     const list = next.slice(0, stapleLimit);
@@ -869,7 +970,8 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   })();
   const configuration = <ConfigurationPanel mode={inSession ? "session" : "new"} sources={sources} catalogSetup={catalogSetup} varietyNotes={varietyNotes}
     prompt={catalogSetup.enabled ? catalogSetup.direction : prompt} settings={settings}
-    name={name} namePlaceholder={defaultTitle(session?.prompt ?? selectedDirection)} onName={setName}
+    name={name} namePlaceholder={autoTitle(session?.prompt ?? selectedDirection, shuffleOn)} onName={setName}
+    shuffle={shuffleOn} starredCount={starred.size} onShuffle={changeShuffle}
     staples={staples} onStaples={changeStaples} onFindStaples={findStaples} canSearch={!!access}
     busy={disabled} ready={ready}
     onSources={()=>{setMessage(""); setSourcePicker(true);}}

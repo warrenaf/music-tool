@@ -19,6 +19,8 @@ export type Session = {
   smart?: SmartMemory;
   /** Songs the listener chose to build the session's sound around (see stapleDirection in lib/curator). */
   staples?: Song[];
+  /** Shuffle starred: automatic picks come only from the listener's starred songs, at random (see lib/shuffle). */
+  shuffle?: boolean;
   mystery?: boolean;
   variability?: number;
 };
