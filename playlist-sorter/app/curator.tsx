@@ -28,6 +28,7 @@ import { defaultSettings } from "../lib/recommendation-settings";
 import { cachedPlan, onSmartStatus, smartPlan, smartSearch } from "../lib/smart";
 import type { SmartPlan } from "../lib/smart-rules";
 import { shufflePick } from "../lib/shuffle";
+import { oneRatingEach } from "../lib/ratings";
 
 const starsKey = "sleevenote:stars";
 // The starred songs themselves, by recording, so Shuffle starred can play them. Stars saved before
@@ -139,7 +140,15 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   const sentAhead = useRef<Song[]>([]);
   const ahead = useRef<AbortController | null>(null);
   const selectedDirection = (catalogSetup.enabled ? catalogSetup.direction : prompt).trim();
-  function commit(next?: Session) { latest.current = next; setSession(next); }
+  function commit(next?: Session) {
+    // A song keeps one rating however often it plays: the latest play holds it.
+    if (next) {
+      const feedback = oneRatingEach(next.feedback, recordingKey);
+      if (feedback !== next.feedback) next = {...next, feedback};
+    }
+    latest.current = next;
+    setSession(next);
+  }
   const skips = useRef(0);
   // Background work reads the latest settings and stars, not the ones from when it started.
   const live = useRef({settings, starred, starSongs, catalog:catalogSetup.enabled});
@@ -805,8 +814,10 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   function revise(change: {rating?: number; note?: string}) {
     const current = latest.current;
     if (!current) return;
+    // The new rating or note replaces the song's earlier one; commit keeps it on the latest play only.
     const currentKey = current.current && recordingKey(current.current);
-    const feedback = current.feedback.map(item => recordingKey(item.song) === currentKey ? {...item, ...change} : item);
+    const index = current.feedback.findLastIndex(item => recordingKey(item.song) === currentKey);
+    const feedback = current.feedback.map((item, position) => position === index ? {...item, ...change} : item);
     commit({...current, feedback});
     setEditor(false);
     if (change.note) setMessage("Feedback submitted.");
@@ -896,7 +907,9 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
   const queueStale = !!session?.upNext && !session.upNext.request && session.upNext.basis !== basisOf(session);
   const upNextNote = queueStale ? "Up next was chosen before your latest changes. Refresh to apply them now." : "";
 
-  const feedback = session?.feedback.find(item => item.song === track);
+  // Ratings and notes belong to the recording, so a replay shows the rating it already has.
+  const trackKey = track && recordingKey(track);
+  const feedback = trackKey ? session?.feedback.findLast(item => recordingKey(item.song) === trackKey) : undefined;
   const rating = feedback?.rating;
   const hasPrevious = !!session && (track ? session.feedback.findIndex(item => item.song === track) > 0 : !!session.feedback.length);
   const ready = !!access && !disabled && (catalogSetup.enabled || !!sources.length) && !!selectedDirection;

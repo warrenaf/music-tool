@@ -579,6 +579,11 @@ try {
   await replay.fill("1");
   await button("Skip").click();
   await playback.getByRole("heading", {name:savedTrack, exact:true}).waitFor();
+  // A replayed song shows the rating it already has, and rating it again replaces that one.
+  assert.equal(await button("Rate 7 out of 10").getAttribute("aria-pressed"), "true", "a replay keeps its rating");
+  await button("Rate 4 out of 10").click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="Rate 4 out of 10"]')?.getAttribute("aria-pressed") === "true");
+  assert.equal(await button("Rate 7 out of 10").getAttribute("aria-pressed"), "false");
   await replay.fill("0");
   const queuedSignal = page.waitForRequest(req => req.url().endsWith("/__test/embed") &&
     req.postDataJSON().texts.some(text => text.startsWith("Song 8.")));
