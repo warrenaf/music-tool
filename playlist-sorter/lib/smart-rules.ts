@@ -32,10 +32,15 @@ export type Focus = {
   artistRepeats: boolean;
   /** Apple Music genres the direction is about. The genre variety limit doesn't apply to them. */
   genres: string[];
+  /**
+   * Apple Music genres the listener explicitly limited the session to ("only anime or Japanese
+   * songs" gives Anime, J-Pop, J-Rock). Empty otherwise. Songs outside them don't play.
+   */
+  onlyGenres: string[];
 };
 export type SmartPlan = {rules: SessionRules; playlists: string[]};
 
-export const emptyFocus = (): Focus => ({onlyArtists: [], artistRepeats: false, genres: []});
+export const emptyFocus = (): Focus => ({onlyArtists: [], artistRepeats: false, genres: [], onlyGenres: []});
 export const emptyRules = (): SessionRules => ({artists: [], genres: [], eras: [], words: [], fits: [], misfits: [], searches: [], focus: emptyFocus()});
 
 const limits = {artists: 30, genres: 8, eras: 4, words: 10, fits: 4, misfits: 3, searches: 12};
@@ -80,6 +85,7 @@ function cleanFocus(value: unknown): Focus {
     onlyArtists: [...new Set(cleanStrings(focus.onlyArtists, 10, 80))],
     artistRepeats: focus.artistRepeats === true,
     genres: [...new Set(cleanStrings(focus.genres, 4, 60))],
+    onlyGenres: [...new Set(cleanStrings(focus.onlyGenres, 8, 60))],
   };
 }
 
@@ -94,8 +100,8 @@ export const rulesSchema = {
     eras: {type: "array", items: {type: "object", properties: {from: {type: "integer"}, to: {type: "integer"}, weight: {type: "integer"}},
       required: ["from", "to", "weight"], additionalProperties: false}},
     words: weightedSchema, fits: stringsSchema, misfits: stringsSchema, searches: stringsSchema,
-    focus: {type: "object", properties: {onlyArtists: stringsSchema, artistRepeats: {type: "boolean"}, genres: stringsSchema},
-      required: ["onlyArtists", "artistRepeats", "genres"], additionalProperties: false},
+    focus: {type: "object", properties: {onlyArtists: stringsSchema, artistRepeats: {type: "boolean"}, genres: stringsSchema, onlyGenres: stringsSchema},
+      required: ["onlyArtists", "artistRepeats", "genres", "onlyGenres"], additionalProperties: false},
   },
   required: ["artists", "genres", "eras", "words", "fits", "misfits", "searches", "focus"],
   additionalProperties: false,

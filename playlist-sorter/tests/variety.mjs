@@ -32,10 +32,22 @@ assert.deepEqual(notes, ["Artist Variability is paused: your direction asks for 
   "Genre Variability doesn’t limit Anime: your direction asks for it."]);
 assert.deepEqual(varietyOverrides(plain, genre => genre), [], "nothing to say when the sliders apply");
 
+// Only-genre directions limit the session to those genres, read locally or from Claude.
+const mixed = [...pool, song("Survive Said The Prophet", "J-Rock"), song("Olivia Rodrigo", "Pop")];
+const anime = varietyFocus("bittersweet and angsty anime type songs, like the intro to banana fish. Only anime or japanese songs.", mixed);
+assert.deepEqual([...anime.onlyGenres].sort(), ["anime", "j pop", "j rock"], "\"only anime or Japanese songs\" names Japanese genres, not Pop");
+assert.ok(anime.genres.has("anime"), "limited genres aren't held back by the genre limit");
+assert.deepEqual([...varietyFocus("nothing but J-Pop.", mixed).onlyGenres], ["j pop"]);
+assert.equal(varietyFocus("sad anime songs", mixed).onlyGenres.size, 0, "a genre named without only is a preference");
+assert.equal(varietyFocus("only sad songs", mixed).onlyGenres.size, 0, "only before a mood names no genre");
+assert.deepEqual([...varietyFocus("sad songs", mixed, {onlyArtists: [], artistRepeats: false, genres: [], onlyGenres: ["Anime"]}).onlyGenres], ["anime"]);
+assert.deepEqual(varietyOverrides(anime, genre => genre), ["Only anime, j pop, j rock songs play: your direction asks for them."]);
+
 // Focus from Claude is cleaned like the rest of the rules, and missing focus means no overrides.
 const cleaned = cleanRules({focus: {onlyArtists: ["Radiohead", "Radiohead", "", 4], artistRepeats: "yes", genres: ["Anime"]}});
-assert.deepEqual(cleaned.focus, {onlyArtists: ["Radiohead"], artistRepeats: false, genres: ["Anime"]});
-assert.deepEqual(cleanRules({}).focus, {onlyArtists: [], artistRepeats: false, genres: []});
+assert.deepEqual(cleaned.focus, {onlyArtists: ["Radiohead"], artistRepeats: false, genres: ["Anime"], onlyGenres: []});
+assert.deepEqual(cleanRules({}).focus, {onlyArtists: [], artistRepeats: false, genres: [], onlyGenres: []});
+assert.deepEqual(cleanRules({focus: {onlyGenres: ["Anime", "J-Pop", "Anime"]}}).focus.onlyGenres, ["Anime", "J-Pop"]);
 
 // Outside and replay shares are spread evenly rather than by chance.
 const run = (target, picks = 20) => { const flags = []; for (let i = 0; i < picks; i++) flags.push(dueShare(target, flags)); return flags; };

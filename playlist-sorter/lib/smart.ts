@@ -18,7 +18,8 @@ export type SmartStatus = {
 };
 
 const preferenceKey = "distillate.smartMode";
-const planKey = "distillate.smartPlans.v2";
+// v3: focus gained onlyGenres, so plans made before it are asked for again.
+const planKey = "distillate.smartPlans.v3";
 const storage = () => typeof localStorage === "undefined" ? undefined : localStorage;
 
 let status: SmartStatus = {enabled: storage()?.getItem(preferenceKey) !== "off", state: "ready"};

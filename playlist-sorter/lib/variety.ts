@@ -89,9 +89,41 @@ export type VarietyFocus = {
   artistRepeats: boolean;
   /** Normalized genres the direction is about. The genre limit doesn't apply to them. */
   genres: Set<string>;
+  /** Normalized genres the session is limited to. Empty when it isn't. */
+  onlyGenres: Set<string>;
 };
 
-export function varietyFocus(prompt: string, pool: Song[], focus?: {onlyArtists: string[]; artistRepeats: boolean; genres: string[]}): VarietyFocus {
+// Languages and scenes a listener may limit a session to, and the Apple Music genres that carry them.
+const genreAliases: Record<string, string[]> = {
+  japanese: ["j pop", "j rock", "anime", "enka", "kayokyoku", "japanese pop", "j rap"],
+  japan: ["j pop", "j rock", "anime", "enka", "kayokyoku", "japanese pop", "j rap"],
+  jpop: ["j pop"], jrock: ["j rock"], kpop: ["k pop"],
+  korean: ["k pop", "korean indie", "korean hip hop"],
+  latin: ["latin", "latin pop", "urbano latino", "reggaeton"],
+  spanish: ["latin", "latin pop", "urbano latino", "reggaeton", "pop en espanol"],
+};
+
+/**
+ * Pool genres the direction limits the session to, from phrases such as "only anime or Japanese
+ * songs" or "nothing but K-pop". Each named word counts when a pool genre contains it or it names
+ * a language or scene above.
+ */
+function onlyGenreWords(prompt: string, poolGenres: Set<string>) {
+  const found = new Set<string>();
+  for (const [, phrase] of prompt.matchAll(/\b(?:only|just|nothing but|exclusively)\s+(?:play\s+|want\s+|hear\s+)?([^.!?\n]+?)(?:\s+(?:songs?|tracks?|music|ones)\b|(?=[.!?\n]|$))/gi)) {
+    for (const word of normalize(phrase).split(/\s+(?:or|and)\s+|\s*,\s*/)) {
+      const name = word.replace(/\b(?:type|style|related|themed)\b/g, "").trim();
+      if (name.length < 2) continue;
+      const aliases = genreAliases[name.replace(/\s+/g, "")] ?? [];
+      for (const genre of poolGenres) {
+        if (aliases.includes(genre) || (" " + genre + " ").includes(" " + name + " ")) found.add(genre);
+      }
+    }
+  }
+  return found;
+}
+
+export function varietyFocus(prompt: string, pool: Song[], focus?: {onlyArtists: string[]; artistRepeats: boolean; genres: string[]; onlyGenres?: string[]}): VarietyFocus {
   const local = repeatRules(prompt);
   const poolArtists = new Set(pool.map(song => normalize(song.attributes.artistName)));
   const onlyArtists = new Set((focus?.onlyArtists ?? []).map(normalize).filter(Boolean));
@@ -99,8 +131,12 @@ export function varietyFocus(prompt: string, pool: Song[], focus?: {onlyArtists:
   const genres = new Set((focus?.genres ?? []).map(normalize).filter(Boolean));
   // Offline, a genre counts as the direction's when the direction names it.
   const text = " " + normalize(prompt) + " ";
-  for (const genre of new Set(pool.flatMap(songGenres))) if (genre.length > 2 && text.includes(" " + genre + " ")) genres.add(genre);
-  return {onlyArtists, artistRepeats:local.artist || !!focus?.artistRepeats, genres};
+  const poolGenres = new Set(pool.flatMap(songGenres));
+  for (const genre of poolGenres) if (genre.length > 2 && text.includes(" " + genre + " ")) genres.add(genre);
+  const onlyGenres = new Set([...(focus?.onlyGenres ?? []).map(normalize).filter(Boolean), ...onlyGenreWords(prompt, poolGenres)]);
+  // Genres the session is limited to are the direction's genres too, so the genre limit doesn't apply.
+  for (const genre of onlyGenres) genres.add(genre);
+  return {onlyArtists, artistRepeats:local.artist || !!focus?.artistRepeats, genres, onlyGenres};
 }
 
 /**
@@ -123,7 +159,8 @@ export function varietyOverrides(focus: VarietyFocus, genreNames: (genre: string
   const notes: string[] = [];
   if (focus.onlyArtists.size) notes.push(`Artist Variability is paused: your direction asks for ${focus.onlyArtists.size === 1 ? "one artist" : "specific artists"}.`);
   else if (focus.artistRepeats) notes.push("Artist Variability is paused: your direction asks for repeated artists.");
-  if (focus.genres.size) notes.push(`Genre Variability doesn’t limit ${[...focus.genres].slice(0, 3).map(genreNames).join(", ")}: your direction asks for ${focus.genres.size === 1 ? "it" : "them"}.`);
+  if (focus.onlyGenres.size) notes.push(`Only ${[...focus.onlyGenres].slice(0, 4).map(genreNames).join(", ")} songs play: your direction asks for them.`);
+  else if (focus.genres.size) notes.push(`Genre Variability doesn’t limit ${[...focus.genres].slice(0, 3).map(genreNames).join(", ")}: your direction asks for ${focus.genres.size === 1 ? "it" : "them"}.`);
   return notes;
 }
 

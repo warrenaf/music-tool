@@ -73,12 +73,13 @@ const engine = `Distillate plays songs from the Apple Music catalog for a listen
   - onlyArtists: the artists the listener limited the session to, as in "only Radiohead" or "just Taylor Swift and Paramore". Leave it empty for "songs like Radiohead" or when artists are only examples.
   - artistRepeats: true only when the listener asks for many songs by the same artists, as in "a deep dive into Björk" or "a Beatles marathon".
   - genres: Apple Music genres the direction is about, as in "J-Pop" for "J-pop ballads" or "Anime" for songs from anime. Leave it empty when the direction is about a mood or scene rather than a genre.
+  - onlyGenres: every Apple Music genre that fitting songs carry, when the listener limits the session to a genre, scene or language, as in "only anime or Japanese songs" (Anime, J-Pop, J-Rock) or "nothing but K-pop" (K-Pop). Songs outside these genres won't play unless you rate them as fitting or give their artist a positive weight. Leave it empty when the genre is only a preference, as in "mostly J-pop" or "anime-style songs".
 
 Weights add up, so use 3 only for a defining artist or genre and keep most weights at 1 or 2. Use negative weights for things the listener rejected. Weights rank songs but can't make an artist play more often than the listener's variety limit allows, so spread positive weights across every artist that fits rather than relying on one.`;
 
 const planSystem = `${engine}
 
-A listener has given a new direction. Return the first set of rules for it, plus up to 3 short phrases (2 to 4 words) that would find fitting Apple Music editorial playlists, such as "sad anime" or "city pop essentials". If the listener names artists or songs, include them. If they ask for only one artist, keep every search to that artist, weight other artists negatively and set focus.onlyArtists. Write names the way Apple Music lists them (for example, Japanese artists usually in Latin letters or their official spelling).`;
+A listener has given a new direction. Return the first set of rules for it, plus up to 3 short phrases (2 to 4 words) that would find fitting Apple Music editorial playlists, such as "sad anime" or "city pop essentials". If the listener names artists or songs, include them. If they ask for only one artist, keep every search to that artist, weight other artists negatively and set focus.onlyArtists. If they limit the session to a genre or language, set focus.onlyGenres, keep every search and every positively weighted artist inside it, and weight genres outside it negatively. Write names the way Apple Music lists them (for example, Japanese artists usually in Latin letters or their official spelling).`;
 
 const updateSystem = `${engine}
 

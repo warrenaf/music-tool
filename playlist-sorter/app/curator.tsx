@@ -736,8 +736,12 @@ export default function Curator({player, access, onAuthorizationError, onDisconn
     if (workspace.current && document.fullscreenElement === workspace.current) await document.exitFullscreen();
     await switchTrack(undefined, signal, false);
     setFullscreen(undefined);
+    // A new session starts blank: the last session's direction, staples and shuffle stay with it.
     setName("");
+    setPrompt("");
+    setCatalogSetup(previous => ({...previous, direction:""}));
     setStaples([]);
+    setShuffleDraft(false);
     setRequestDraft("");
     setSessionDialog(undefined);
     savedId.current = undefined;

@@ -213,6 +213,14 @@ export async function picks(songs: Song[], seen: Set<string>, prompt: string, hi
   // Only-artist directions apply when the session has songs by those artists at all.
   const requestedArtist = referencePool.some(song => focus.onlyArtists.has(normalize(song.attributes.artistName)));
   if (requestedArtist) candidates = candidates.filter(item => focus.onlyArtists.has(item.artist));
+  // Only-genre directions ("only anime or Japanese songs") keep to songs in those genres. Apple's
+  // genres miss some fits (a Japanese band filed under Rock), so a song also passes when Claude
+  // favored its artist or rated it as fitting. Like only-artist, this applies when the session
+  // has songs in those genres at all.
+  const requestedGenre = !requestedArtist && focus.onlyGenres.size > 0
+    && referencePool.some(song => songGenres(song).some(genre => focus.onlyGenres.has(genre)));
+  if (requestedGenre) candidates = candidates.filter(item => item.exact || songGenres(item.song).some(genre => focus.onlyGenres.has(genre))
+    || (ruleIndex?.artists.get(item.artist) ?? 0) > 0 || (ratings[recordingKey(item.song)] ?? 0) >= 6);
   const allowArtistRepeat = requestedArtist || focus.artistRepeats || oneOff;
   const recentPlays = history.slice(-(varietyWindow - 1));
   let relaxed = false;

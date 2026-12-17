@@ -195,9 +195,11 @@ try {
     }
     assert.fail(`No saved session matched: ${JSON.stringify(await storedSessions())}`);
   }
-  async function openNew() {
+  // A new session starts with an empty direction; direction fills it in when given.
+  async function openNew(direction) {
     if (await button("Exit").isVisible()) await leaveSession();
     await button("New Session").click();
+    if (direction !== undefined) await page.getByLabel("What do you want to hear?").fill(direction);
   }
   await page.getByRole("heading", {name:"Connect your music"}).waitFor();
   assert.equal(await page.getByRole("button").count(), 1);
@@ -463,6 +465,9 @@ try {
   await button("Direction").click();
   assert.equal(await page.getByLabel("What do you want to hear?").inputValue(), "Mellow pop");
   await openNew();
+  // A new session doesn't keep the last session's direction.
+  assert.equal(await page.getByLabel("What do you want to hear?").inputValue(), "", "a new session starts with an empty direction");
+  await page.getByLabel("What do you want to hear?").fill("Mellow pop");
   await button("Create new session").click();
   assert.equal(await button("Rate 9 out of 10").getAttribute("aria-pressed"), "false");
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("sleevenote:output")).id), "Archive");
@@ -634,7 +639,7 @@ try {
   for (const [artist, genre, field, count] of [
     ["1", "0", "artistName", 6], ["0", "1", "genreNames", 3]
   ]) {
-    await openNew();
+    await openNew("Music");
     await button("Settings").click();
     await artistVariability.fill(artist);
     await genreVariability.fill(genre);
@@ -653,9 +658,21 @@ try {
     assert.equal(categories.size, count);
   }
 
+  // A direction limited to a genre plays only that genre, even with Genre Variability at 1.
+  await openNew("Only rock songs");
+  await button("Create new session").click();
+  await page.waitForFunction(() => window.playingSong === true);
+  for (let index = 0; index < 5; index++) {
+    const id = await page.evaluate(() => window.queuedSong);
+    assert.equal(mixSongs.find(song => song.id === id)?.attributes.genreNames[0], "Rock", `pick ${index + 1} keeps to Rock`);
+    if (index === 4) break;
+    await button("Skip").click();
+    await page.waitForFunction(previous => window.queuedSong !== previous, id);
+  }
+
   // Artist Variability is a limit: at 0.5 no artist plays more than 3 times in any 12 songs, even
   // when every song is rated 10, which favors hearing the same artists again.
-  await openNew();
+  await openNew("Music");
   await button("Settings").click();
   await artistVariability.fill("0.5");
   await genreVariability.fill("0");
@@ -693,7 +710,7 @@ try {
     ["0","Pop",0.9], ["1","Rock",0.1], ["0.5","Pop",0.05], ["0.5","Hip-Hop/Rap",0.5], ["0.5","Rock",0.95]
   ]) {
     await page.evaluate(sample => { Math.random = () => sample; }, draw);
-    await openNew();
+    await openNew("Music");
     await button("Settings").click();
     await artistVariability.fill("0");
     await genreVariability.fill("0");
@@ -790,7 +807,7 @@ try {
   await button("Skip").click();
   await page.waitForFunction(() => ["hp1", "hp2"].includes(window.queuedSong));
 
-  await openNew();
+  await openNew("Music");
   await button("Settings").click();
   await outside.fill("1");
   await button("Direction").click();
